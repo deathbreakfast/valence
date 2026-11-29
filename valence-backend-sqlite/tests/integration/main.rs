@@ -6,6 +6,7 @@
 mod aggregate_sum;
 mod apply_batch;
 mod backend_contract;
+mod keyset_count;
 mod large_scan;
 mod memory_connection_recycle;
 mod query_stats;

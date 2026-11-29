@@ -83,6 +83,7 @@ fn line_schema(table: &str) -> &'static SchemaMetadata {
         iters: Vec::new(),
         composite_key: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         traits: Vec::new(),
         ttl: None,
         partition_export: None,

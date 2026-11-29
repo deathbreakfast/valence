@@ -44,6 +44,7 @@ fn leak_retired_schema(table: &str) -> &'static Schema {
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: vec!["legacy".to_string()],
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,

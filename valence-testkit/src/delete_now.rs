@@ -118,6 +118,7 @@ fn schema_with_delete_fields(
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,

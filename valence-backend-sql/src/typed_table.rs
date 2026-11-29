@@ -17,6 +17,7 @@ use valence_core::storage_layout::{
     FieldStorage, LayoutField, SafeTweak, StorageLayout,
 };
 use valence_core::KnownEngines;
+use valence_core::{IndexMethod, SchemaIndex};
 
 use crate::sqlite_ops::assert_safe_table;
 
@@ -132,7 +133,7 @@ pub async fn ensure_typed_table_sqlite(
             define_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
         }
     }
-    Ok(())
+    define_declared_indexes_sqlite(&mut *conn, &layout.table).await
 }
 
 /// Ensure typed table exists (Postgres).
@@ -153,7 +154,7 @@ pub async fn ensure_typed_table_postgres(
             define_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
         }
     }
-    Ok(())
+    define_declared_indexes_postgres(&mut *conn, &layout.table).await
 }
 
 /// Inspect live SQLite columns → [`valence_core::storage_layout::StorageLayout`] (storage kinds inferred coarsely).
@@ -294,6 +295,7 @@ pub async fn sync_typed_table_sqlite(
             }
         }
     }
+    define_declared_indexes_sqlite(&mut *conn, &layout.table).await?;
     if !diff.tweaks.is_empty() {
         return Err(Error::Validation(format!(
             "sqlite sync produced {} safe tweaks (unsupported)",
@@ -333,6 +335,7 @@ pub async fn sync_typed_table_postgres(pool: &sqlx::PgPool, layout: &StorageLayo
             }
         }
     }
+    define_declared_indexes_postgres(&mut *conn, &layout.table).await?;
     for tweak in diff.tweaks {
         let ddl = match &tweak {
             SafeTweak::SetNullable { field } => postgres_set_nullable(&layout.table, field)?,
@@ -433,6 +436,120 @@ pub async fn define_index_column_postgres(
         .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
+    Ok(())
+}
+
+/// Indexes the registered schema for `table` declares in its `indexes:` block.
+fn declared_indexes(table: &str) -> Vec<SchemaIndex> {
+    SchemaRegistry::global()
+        .get_schema(table)
+        .map(|m| m.schema.indexes.clone())
+        .unwrap_or_default()
+}
+
+/// `CREATE INDEX IF NOT EXISTS` for one declared index, or `None` when the engine skips it.
+///
+/// The index is named `valence_ix_<table>_<name>`, so it never shares a name with the
+/// per-field `valence_idx_` indexes. `IF NOT EXISTS` keys on that name: rename a declared
+/// index to change its columns. Trigram indexes need Postgres with `pg_trgm` installed
+/// (`trigram_ok`); SQLite and Postgres without the extension skip them.
+///
+/// # Errors
+///
+/// [`Error::Validation`] for an unsafe table or field name, or an index with no parts.
+pub fn declared_index_ddl(
+    table: &str,
+    index: &SchemaIndex,
+    trigram_ok: bool,
+) -> Result<Option<String>> {
+    assert_safe_table(table)?;
+    valence_core::safe_ident::assert_safe_ident(&index.name)?;
+    if index.parts.is_empty() {
+        return Err(Error::Validation(format!(
+            "index {} on {table} has no columns",
+            index.name
+        )));
+    }
+    if index.method == IndexMethod::Trigram && !trigram_ok {
+        return Ok(None);
+    }
+    let mut parts = Vec::with_capacity(index.parts.len());
+    for part in &index.parts {
+        valence_core::safe_ident::assert_safe_ident(&part.field)?;
+        let col = quote_sql_ident(&part.field);
+        let expr = match part.function {
+            Some(f) => format!("{}({col})", f.sql_name()),
+            None => col,
+        };
+        parts.push(match (index.method, part.desc) {
+            (IndexMethod::Trigram, _) => format!("{expr} gin_trgm_ops"),
+            (IndexMethod::BTree, true) => format!("{expr} DESC"),
+            (IndexMethod::BTree, false) => expr,
+        });
+    }
+    let using = match index.method {
+        IndexMethod::Trigram => " USING gin",
+        IndexMethod::BTree => "",
+    };
+    Ok(Some(format!(
+        "CREATE INDEX IF NOT EXISTS {} ON {}{using} ({})",
+        quote_sql_ident(&format!("valence_ix_{table}_{}", index.name)),
+        quote_sql_ident(table),
+        parts.join(", ")
+    )))
+}
+
+/// Create the registered schema's declared indexes on a SQLite typed table.
+///
+/// Trigram indexes are skipped: SQLite has no `pg_trgm`.
+pub async fn define_declared_indexes_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<()> {
+    for index in declared_indexes(table) {
+        let Some(ddl) = declared_index_ddl(table, &index, false)? else {
+            continue;
+        };
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Create the registered schema's declared indexes on a Postgres typed table.
+///
+/// Trigram indexes are created only when `pg_trgm` is installed; otherwise each is skipped
+/// with a warning. Valence never runs `CREATE EXTENSION`.
+pub async fn define_declared_indexes_postgres(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+) -> Result<()> {
+    let indexes = declared_indexes(table);
+    let trigram_ok = if indexes.iter().any(|i| i.method == IndexMethod::Trigram) {
+        sqlx::query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?
+            .is_some()
+    } else {
+        false
+    };
+    for index in indexes {
+        let Some(ddl) = declared_index_ddl(table, &index, trigram_ok)? else {
+            tracing::warn!(
+                table,
+                index = %index.name,
+                "skipping trigram index: the pg_trgm extension is not installed"
+            );
+            continue;
+        };
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -1653,5 +1770,66 @@ mod compare_and_merge_tests {
         .await
         .expect_err("not a column");
         assert!(matches!(err, Error::Validation(_)), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod declared_index_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::declared_index_ddl;
+    use valence_core::{IndexFunction, IndexMethod, IndexPart, SchemaIndex};
+
+    fn part(field: &str, function: Option<IndexFunction>, desc: bool) -> IndexPart {
+        IndexPart {
+            field: field.into(),
+            function,
+            desc,
+        }
+    }
+
+    #[test]
+    fn composite_desc_and_lower_parts_in_order() {
+        let index = SchemaIndex {
+            name: "my_files".into(),
+            parts: vec![
+                part("uploaded_by", None, false),
+                part("file_name", Some(IndexFunction::Lower), false),
+                part("uploaded_at", None, true),
+            ],
+            method: IndexMethod::BTree,
+        };
+        assert_eq!(
+            declared_index_ddl("file", &index, false).unwrap().unwrap(),
+            r#"CREATE INDEX IF NOT EXISTS "valence_ix_file_my_files" ON "file" ("uploaded_by", lower("file_name"), "uploaded_at" DESC)"#
+        );
+    }
+
+    #[test]
+    fn trigram_needs_the_extension() {
+        let index = SchemaIndex {
+            name: "name_trgm".into(),
+            parts: vec![part("file_name", Some(IndexFunction::Lower), false)],
+            method: IndexMethod::Trigram,
+        };
+        assert!(declared_index_ddl("file", &index, false).unwrap().is_none());
+        assert_eq!(
+            declared_index_ddl("file", &index, true).unwrap().unwrap(),
+            r#"CREATE INDEX IF NOT EXISTS "valence_ix_file_name_trgm" ON "file" USING gin (lower("file_name") gin_trgm_ops)"#
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_names_and_empty_parts() {
+        let mut index = SchemaIndex {
+            name: "x".into(),
+            parts: vec![part("a\"; drop", None, false)],
+            method: IndexMethod::BTree,
+        };
+        assert!(declared_index_ddl("file", &index, false).is_err());
+        index.parts.clear();
+        assert!(declared_index_ddl("file", &index, false).is_err());
+        index.name = "bad name".into();
+        assert!(declared_index_ddl("file", &index, false).is_err());
     }
 }

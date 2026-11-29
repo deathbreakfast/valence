@@ -63,6 +63,7 @@ pub fn lower_parsed_schema(parsed: &ParsedSchema) -> Schema {
         composite_key: parsed.composite_key.clone(),
         traits: parsed.traits.clone(),
         retired_fields: parsed.retired_fields.clone(),
+        indexes: lower_indexes(&parsed.indexes),
         ttl: parsed.ttl.as_ref().map(lower_ttl),
         partition_export: parsed.spectra_export.as_ref().map(lower_export_block),
         ownership: parsed.ownership.as_ref().map(lower_ownership),
@@ -85,7 +86,35 @@ pub fn lower_parsed_trait(parsed: &ParsedTraitSchema) -> ParsedTraitDef {
         repository: parsed.repository.clone(),
         fields,
         connections,
+        indexes: lower_indexes(&parsed.indexes),
     }
+}
+
+fn lower_indexes(indexes: &[valence_schema_dsl::ParsedIndex]) -> Vec<valence_core::SchemaIndex> {
+    indexes
+        .iter()
+        .map(|idx| valence_core::SchemaIndex {
+            name: idx.name.clone(),
+            parts: idx
+                .parts
+                .iter()
+                .map(|p| valence_core::IndexPart {
+                    field: p.field.clone(),
+                    function: match p.function.as_deref() {
+                        Some("lower") => Some(valence_core::IndexFunction::Lower),
+                        Some("upper") => Some(valence_core::IndexFunction::Upper),
+                        _ => None,
+                    },
+                    desc: p.desc,
+                })
+                .collect(),
+            method: if idx.trigram {
+                valence_core::IndexMethod::Trigram
+            } else {
+                valence_core::IndexMethod::BTree
+            },
+        })
+        .collect()
 }
 
 fn lower_ttl(ttl: &ParsedTtlPolicy) -> SchemaTtlPolicy {

@@ -40,6 +40,7 @@ fn base_schema(name: &str, policies: SchemaPolicies, fields: Vec<SchemaField>) -
         iters: Vec::new(),
         composite_key: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         traits: Vec::new(),
         ttl: None,
         partition_export: None,

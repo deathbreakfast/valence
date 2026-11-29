@@ -668,3 +668,100 @@ fn personal_field_defaults_to_false() {
 fn personal_field_non_bool_sad() {
     assert!(syn::parse_str::<SchemaSpec>(&personal_schema(", personal: \"yes\"")).is_err());
 }
+
+fn schema_with_indexes(
+    fields_extra: &str,
+    traits: &str,
+    indexes: &str,
+) -> syn::Result<ParsedSchema> {
+    let input = format!(
+        r#"
+            Doc {{
+                repository: "https://github.com/unified-field-dev/valence",
+                table: "doc",
+                {traits}
+                fields: [
+                    id: {{ r#type: FieldType::String, primary_key: true, required: true }},
+                    title: {{ r#type: FieldType::String, required: true }},
+                    size: {{ r#type: FieldType::Integer, required: true }},
+                    {fields_extra}
+                ],
+                indexes: [ {indexes} ],
+            }}
+        "#
+    );
+    syn::parse_str::<SchemaSpec>(&input)?.to_schema()
+}
+
+#[test]
+fn indexes_lower_columns_functions_order_and_method() {
+    let parsed = schema_with_indexes(
+        "",
+        "",
+        "by_size: { columns: [size desc, id] }, title_ci: { columns: [upper(title) asc] }, \
+         title_trgm: { columns: [lower(title)], method: trigram }",
+    )
+    .expect("schema");
+    assert_eq!(
+        parsed.indexes[0],
+        ParsedIndex {
+            name: "by_size".into(),
+            parts: vec![
+                ParsedIndexPart {
+                    field: "size".into(),
+                    function: None,
+                    desc: true
+                },
+                ParsedIndexPart {
+                    field: "id".into(),
+                    function: None,
+                    desc: false
+                },
+            ],
+            trigram: false,
+        }
+    );
+    assert_eq!(
+        parsed.indexes[1].parts[0].function.as_deref(),
+        Some("upper")
+    );
+    assert!(parsed.indexes[2].trigram);
+}
+
+#[test]
+fn indexes_reject_bad_declarations() {
+    for (indexes, expect) in [
+        ("a: { columns: [nope] }", "unknown field `nope`"),
+        (
+            "a: { columns: [title] }, a: { columns: [size] }",
+            "declared twice",
+        ),
+        ("a: { columns: [] }", "non-empty `columns"),
+        ("a: { method: trigram }", "non-empty `columns"),
+        ("a: { columns: [trim(title)] }", "`trim` is not supported"),
+        ("a: { columns: [title sideways] }", "`asc` or `desc`"),
+        (
+            "a: { columns: [title], method: hash }",
+            "`hash` is not supported",
+        ),
+        (
+            "a: { columns: [title, size], method: trigram }",
+            "exactly one ascending column",
+        ),
+        (
+            "a: { columns: [title desc], method: trigram }",
+            "exactly one ascending column",
+        ),
+        ("a: { columns: [title], colour: red }", "Unknown index key"),
+    ] {
+        let err = schema_with_indexes("", "", indexes).expect_err(indexes);
+        assert!(err.to_string().contains(expect), "{indexes}: {err}");
+    }
+}
+
+#[test]
+fn indexes_on_a_schema_with_traits_defer_the_field_check() {
+    let parsed = schema_with_indexes("", "traits: [File],", "a: { columns: [file_name] }")
+        .expect("trait fields are checked at the codegen merge");
+    assert_eq!(parsed.indexes[0].parts[0].field, "file_name");
+}

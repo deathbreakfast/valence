@@ -17,6 +17,7 @@ pub const MAX_QUERY_OFFSET: u32 = 1_000_000;
 /// privacy hides rows inside the window.
 pub const MAX_QUERY_HIDDEN_SCAN: u32 = 10_000;
 
+mod any_of;
 mod predicates;
 #[cfg(any(
     feature = "compiler-sql",
@@ -29,15 +30,17 @@ mod sql_helpers;
 mod sql_row_filter;
 mod types;
 
+#[cfg(all(test, feature = "compiler-sql"))]
+mod keyset_tests;
 #[cfg(all(test, feature = "compiler-surreal"))]
 mod sql_emit_tests;
 
 pub use predicates::{
-    DateTimePredicate, IdOnlyRecord, IntPredicate, NullPredicate, OrderBy, RecordPredicate,
-    SortDirection, StringPredicate,
+    DateTimePredicate, IdOnlyRecord, IntPredicate, KeysetValue, NullPredicate, OrderBy,
+    RecordPredicate, SortDirection, StringPredicate,
 };
 pub use sql_row_filter::{apply_equality_where, apply_order_limit_offset};
-pub use types::{HopSource, HopType, QueryCore, QueryStats, SumGroup, WhereClause};
+pub use types::{CountGroup, HopSource, HopType, QueryCore, QueryStats, SumGroup, WhereClause};
 
 #[cfg(test)]
 mod clamp_tests {

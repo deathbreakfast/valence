@@ -42,6 +42,12 @@ pub enum StringPredicate {
     EndsWith(String),
     /// Field is lexicographically less than value (e.g. RFC3339 expire-at vs now)
     LessThan(String),
+    /// Field is lexicographically less than or equal to value
+    LessThanOrEqual(String),
+    /// Field is lexicographically greater than value (keyset cursors over text sort keys)
+    GreaterThan(String),
+    /// Field is lexicographically greater than or equal to value
+    GreaterThanOrEqual(String),
 }
 
 /// Predicate for datetime fields.
@@ -65,6 +71,24 @@ pub enum RecordPredicate {
     /// Each id becomes one bound parameter pair, so keep the list within the backend's
     /// parameter limit (SQLite allows 32,766 per statement).
     In(Vec<crate::RecordId>),
+    /// Field sorts after value. SQL backends compare the stored `table:id` text; on the `id`
+    /// field the bare id is compared.
+    GreaterThan(crate::RecordId),
+    /// Field sorts before value, compared like [`Self::GreaterThan`].
+    LessThan(crate::RecordId),
+}
+
+/// Sort-key value of the last row on a page, for [`super::QueryCore::after`].
+#[derive(Debug, Clone)]
+pub enum KeysetValue {
+    /// Integer sort key
+    Int(i64),
+    /// Text or enum sort key
+    String(String),
+    /// Datetime sort key
+    DateTime(chrono::DateTime<chrono::Utc>),
+    /// Record-link sort key
+    Record(crate::RecordId),
 }
 
 /// Predicate for checking null/not-null on optional fields.

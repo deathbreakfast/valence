@@ -123,9 +123,11 @@ impl QueryCore {
             let limit = self.limit;
             let offset = self.offset;
             let mut branch_core = self;
-            branch_core.order_by.clear();
-            // Cap each branch fetch; final window applied after merge.
-            branch_core.limit = Some(super::MAX_QUERY_LIMIT);
+            // Each table returns its own first `offset + limit` rows in the query's order, so
+            // the merged window below is the true ordered page whenever that fits in one
+            // backend window (always for keyset paging, which uses no offset).
+            let window = offset.unwrap_or(0).saturating_add(limit.unwrap_or(super::MAX_QUERY_LIMIT));
+            branch_core.limit = Some(window.min(super::MAX_QUERY_LIMIT));
             branch_core.offset = None;
             // A trait union merges several tables, so it has no single raw position.
             branch_core.resume_at = None;
@@ -433,20 +435,111 @@ impl QueryCore {
     /// neither an integer nor a currency amount, currencies mixed within one group, or a sum
     /// that overflows `i64`; otherwise any error [`Self::execute_with_stats`] returns.
     pub async fn sum_values(
-        mut self,
+        self,
         field: &str,
         group_by: Option<&str>,
         valence: &Valence,
         purpose: crate::data_use::DataUsePurpose,
     ) -> Result<Vec<SumGroup>> {
         crate::safe_ident::assert_safe_ident(field)?;
+        let mut groups: Vec<SumGroup> = Vec::new();
+        let mut index: std::collections::HashMap<Option<String>, usize> =
+            std::collections::HashMap::new();
+        self.for_each_readable_row("sum_values", group_by, valence, purpose, |row| {
+            let Some((amount, currency)) = sum_operand(field, row.get(field))? else {
+                return Ok(());
+            };
+            let key = group_by.and_then(|g| sum_group_key(row.get(g)));
+            let slot = *index.entry(key.clone()).or_insert_with(|| {
+                groups.push(SumGroup {
+                    key,
+                    sum: 0,
+                    currency,
+                    rows: 0,
+                });
+                groups.len() - 1
+            });
+            let group = &mut groups[slot];
+            if group.currency != currency {
+                return Err(Error::Validation(format!(
+                    "sum_values: {field} mixes currencies within one group"
+                )));
+            }
+            group.sum = group.sum.checked_add(amount).ok_or_else(|| {
+                Error::Validation(format!("sum_values: {field} sum overflowed i64"))
+            })?;
+            group.rows += 1;
+            Ok(())
+        })
+        .await?;
+        if group_by.is_none() && groups.is_empty() {
+            groups.push(SumGroup {
+                key: None,
+                sum: 0,
+                currency: None,
+                rows: 0,
+            });
+        }
+        Ok(groups)
+    }
+
+    /// Count every row the actor can read, optionally grouped by `group_by`.
+    ///
+    /// Rows are read like [`Self::sum_values`]: in windows of [`super::MAX_QUERY_LIMIT`]
+    /// under the same connection, hop, pending-deletion, entity and field read privacy as
+    /// [`Self::execute`], so hidden rows are never counted and the count is not capped at
+    /// one window. Rows whose group field is missing, null or hidden by field privacy count
+    /// under key `None`. Groups come back in the order their first row was read; an
+    /// ungrouped count returns one group with key `None`.
+    ///
+    /// The query's projection, ordering, grouping, limit and offset are ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Validation`] for an unsafe group field name or a trait-union query; otherwise
+    /// any error [`Self::execute_with_stats`] returns.
+    pub async fn count_values(
+        self,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<CountGroup>> {
+        let mut groups: Vec<CountGroup> = Vec::new();
+        let mut index: std::collections::HashMap<Option<String>, usize> =
+            std::collections::HashMap::new();
+        self.for_each_readable_row("count_values", group_by, valence, purpose, |row| {
+            let key = group_by.and_then(|g| sum_group_key(row.get(g)));
+            let slot = *index.entry(key.clone()).or_insert_with(|| {
+                groups.push(CountGroup { key, rows: 0 });
+                groups.len() - 1
+            });
+            groups[slot].rows += 1;
+            Ok(())
+        })
+        .await?;
+        if group_by.is_none() && groups.is_empty() {
+            groups.push(CountGroup { key: None, rows: 0 });
+        }
+        Ok(groups)
+    }
+
+    /// Feed every row the actor can read to `visit`, one window at a time, ordered by id and
+    /// resumed with [`Self::resume_at`]. Shared by the aggregates.
+    async fn for_each_readable_row(
+        mut self,
+        op: &str,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+        mut visit: impl FnMut(&serde_json::Value) -> Result<()>,
+    ) -> Result<()> {
         if let Some(group) = group_by {
             crate::safe_ident::assert_safe_ident(group)?;
         }
         if self.table.contains(',') {
-            return Err(Error::Validation(
-                "sum_values does not support trait-union queries".into(),
-            ));
+            return Err(Error::Validation(format!(
+                "{op} does not support trait-union queries"
+            )));
         }
         self.projection = None;
         self.group_by.clear();
@@ -458,54 +551,19 @@ impl QueryCore {
         self.limit = Some(super::MAX_QUERY_LIMIT);
         self.offset = None;
         self.resume_at = None;
-
-        let mut groups: Vec<SumGroup> = Vec::new();
-        let mut index: std::collections::HashMap<Option<String>, usize> =
-            std::collections::HashMap::new();
         loop {
             let (rows, stats) = self
                 .clone()
                 .execute_with_stats::<serde_json::Value>(valence, purpose)
                 .await?;
-            for row in rows {
-                let Some((amount, currency)) = sum_operand(field, row.get(field))? else {
-                    continue;
-                };
-                let key = group_by.and_then(|g| sum_group_key(row.get(g)));
-                let slot = *index.entry(key.clone()).or_insert_with(|| {
-                    groups.push(SumGroup {
-                        key,
-                        sum: 0,
-                        currency,
-                        rows: 0,
-                    });
-                    groups.len() - 1
-                });
-                let group = &mut groups[slot];
-                if group.currency != currency {
-                    return Err(Error::Validation(format!(
-                        "sum_values: {field} mixes currencies within one group"
-                    )));
-                }
-                group.sum = group.sum.checked_add(amount).ok_or_else(|| {
-                    Error::Validation(format!("sum_values: {field} sum overflowed i64"))
-                })?;
-                group.rows += 1;
+            for row in &rows {
+                visit(row)?;
             }
             match stats.resume {
                 Some(position) => self.resume_at = Some(position),
-                None => break,
+                None => return Ok(()),
             }
         }
-        if group_by.is_none() && groups.is_empty() {
-            groups.push(SumGroup {
-                key: None,
-                sum: 0,
-                currency: None,
-                rows: 0,
-            });
-        }
-        Ok(groups)
     }
 
     async fn post_filter_connection_privacy<T>(

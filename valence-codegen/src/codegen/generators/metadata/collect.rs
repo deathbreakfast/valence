@@ -31,6 +31,7 @@ pub(super) struct SchemaMetadataPieces {
     pub policies_code: TokenStream,
     pub trait_names_code: TokenStream,
     pub retired_fields_code: TokenStream,
+    pub indexes_code: TokenStream,
     pub side_effects_code: TokenStream,
     pub iters_code: TokenStream,
     pub ttl_code: TokenStream,
@@ -103,6 +104,7 @@ pub(super) fn collect_schema_metadata_pieces(schema: &SchemaContext) -> SchemaMe
 
     let trait_names_code = string_names_to_vec_code(&schema.traits);
     let retired_fields_code = string_names_to_vec_code(&schema.schema.retired_fields);
+    let indexes_code = indexes_to_vec_code(&schema.schema.indexes);
     let side_effects_code = string_names_to_vec_code(&schema.side_effects);
     let iters_code = string_names_to_vec_code(&schema.iters);
     let composite_key_code = string_names_to_vec_code(&schema.composite_key);
@@ -177,6 +179,7 @@ pub(super) fn collect_schema_metadata_pieces(schema: &SchemaContext) -> SchemaMe
         policies_code,
         trait_names_code,
         retired_fields_code,
+        indexes_code,
         side_effects_code,
         iters_code,
         ttl_code,
@@ -220,4 +223,35 @@ fn database_emission_tokens(database: Option<&syn::Expr>) -> (TokenStream, Token
             )
         }
     }
+}
+
+/// `vec![valence::SchemaIndex { .. }, ..]` for the schema's own and inherited indexes.
+fn indexes_to_vec_code(indexes: &[valence_core::SchemaIndex]) -> TokenStream {
+    let items = indexes.iter().map(|idx| {
+        let name = LitStr::new(&idx.name, proc_macro2::Span::call_site());
+        let parts = idx.parts.iter().map(|p| {
+            let field = LitStr::new(&p.field, proc_macro2::Span::call_site());
+            let function = match p.function {
+                Some(valence_core::IndexFunction::Lower) => {
+                    quote! { Some(valence::IndexFunction::Lower) }
+                }
+                Some(valence_core::IndexFunction::Upper) => {
+                    quote! { Some(valence::IndexFunction::Upper) }
+                }
+                None => quote! { None },
+            };
+            let desc = p.desc;
+            quote! {
+                valence::IndexPart { field: #field.to_string(), function: #function, desc: #desc }
+            }
+        });
+        let method = match idx.method {
+            valence_core::IndexMethod::BTree => quote! { valence::IndexMethod::BTree },
+            valence_core::IndexMethod::Trigram => quote! { valence::IndexMethod::Trigram },
+        };
+        quote! {
+            valence::SchemaIndex { name: #name.to_string(), parts: vec![#(#parts),*], method: #method }
+        }
+    });
+    quote! { vec![#(#items),*] }
 }

@@ -36,6 +36,7 @@ pub fn is_declared_data_use_method(method: &str) -> bool {
         | "execute"
         | "distinct_values"
         | "sum_values"
+        | "count_values"
         | "get_id_only"
         | "get_record_json"
         | "get_stored_record_json"
@@ -296,6 +297,7 @@ mod tests {
         assert!(is_declared_data_use_method("query"));
         assert!(is_declared_data_use_method("distinct_status"));
         assert!(is_declared_data_use_method("sum_values"));
+        assert!(is_declared_data_use_method("count_values"));
         assert!(is_declared_data_use_method("sum_amount"));
         assert!(is_declared_data_use_method("sum_amount_by"));
         assert!(!is_declared_data_use_method("build"));

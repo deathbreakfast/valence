@@ -6064,6 +6064,7 @@ name = "uf-valence-backend-sqlite"
 version = "0.1.5"
 dependencies = [
  "async-trait",
+ "chrono",
  "serde_json",
  "sqlx",
  "tempfile",

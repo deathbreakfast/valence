@@ -263,6 +263,11 @@ pub struct Schema {
     /// them, and typed reads leave them out. Set from `retired_fields: ["old"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_fields: Vec<String>,
+    /// Table indexes from the `indexes:` block, including those inherited from traits.
+    ///
+    /// SQL typed-table sync creates them; see [`SchemaIndex`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<SchemaIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<SchemaTtlPolicy>,
     /// Export opt-in from the schema export block; presence enables periodic partition export.
@@ -271,6 +276,68 @@ pub struct Schema {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ownership: Option<OwnershipConfig>,
     pub meta: SchemaMeta,
+}
+
+/// One declared table index (`indexes:` in `valence_schema!` / `valence_trait_schema!`).
+///
+/// SQLite and Postgres typed tables create it as
+/// `valence_ix_<table>_<name>` with `CREATE INDEX IF NOT EXISTS`; rename an index to change its
+/// columns. Other backends ignore it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaIndex {
+    /// Index name, unique within the table; the database name is `valence_ix_<table>_<name>`.
+    pub name: String,
+    /// Indexed columns and expressions, in order.
+    pub parts: Vec<IndexPart>,
+    /// Index method.
+    #[serde(default)]
+    pub method: IndexMethod,
+}
+
+/// One column or expression of a [`SchemaIndex`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexPart {
+    /// Field the part reads.
+    pub field: String,
+    /// Function applied to the field, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<IndexFunction>,
+    /// Descending order.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desc: bool,
+}
+
+/// Function an [`IndexPart`] applies to its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexFunction {
+    /// `lower(field)`, for case-insensitive lookups and sorts.
+    Lower,
+    /// `upper(field)`.
+    Upper,
+}
+
+impl IndexFunction {
+    /// SQL function name.
+    #[must_use]
+    pub const fn sql_name(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+        }
+    }
+}
+
+/// How a [`SchemaIndex`] is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexMethod {
+    /// Ordinary B-tree index.
+    #[default]
+    BTree,
+    /// Postgres `pg_trgm` GIN index for substring search on one text part. Created only
+    /// when the `pg_trgm` extension is installed; skipped on SQLite.
+    Trigram,
 }
 
 impl Schema {

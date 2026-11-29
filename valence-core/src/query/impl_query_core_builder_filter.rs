@@ -39,6 +39,86 @@ impl QueryCore {
         self.where_record("id".to_string(), RecordPredicate::In(ids))
     }
 
+    /// Keep rows that match every clause of at least one group: `(a AND b) OR (c)`.
+    ///
+    /// Unlike [`Self::union_with`], which ORs whole queries, this adds one term AND-ed with
+    /// the query's other filters, so `owner = me AND (x OR y)` can be written. Groups hold
+    /// field predicates only; an empty group, or a connection or hop filter inside one, fails
+    /// with [`Error::Validation`] when the query compiles. No groups matches no rows.
+    #[must_use]
+    pub fn where_any(mut self, groups: Vec<Vec<WhereClause>>) -> Self {
+        self.where_clauses.push(WhereClause::AnyOf(groups));
+        self
+    }
+
+    /// Keyset cursor: keep rows that sort after (`Asc`) or before (`Desc`) the row whose
+    /// `field` is `value` and whose id is `last_id`.
+    ///
+    /// Adds `(field > value) OR (field = value AND id > last_id)` (`<` for `Desc`) through
+    /// [`Self::where_any`]. Order the query by `field` and then `id` in the same direction,
+    /// and page with a limit and no offset. Rows whose `field` is null never match, so keyset
+    /// paging suits required sort fields.
+    #[must_use]
+    pub fn after(
+        self,
+        field: &str,
+        value: KeysetValue,
+        last_id: crate::RecordId,
+        direction: SortDirection,
+    ) -> Self {
+        let field = field.to_string();
+        let (past, tie) = match value {
+            KeysetValue::Int(v) => {
+                let past = match direction {
+                    SortDirection::Asc => IntPredicate::GreaterThan(v),
+                    SortDirection::Desc => IntPredicate::LessThan(v),
+                };
+                (
+                    WhereClause::Int(field.clone(), past),
+                    WhereClause::Int(field, IntPredicate::Equals(v)),
+                )
+            }
+            KeysetValue::String(v) => {
+                let past = match direction {
+                    SortDirection::Asc => StringPredicate::GreaterThan(v.clone()),
+                    SortDirection::Desc => StringPredicate::LessThan(v.clone()),
+                };
+                (
+                    WhereClause::String(field.clone(), past),
+                    WhereClause::String(field, StringPredicate::Equals(v)),
+                )
+            }
+            KeysetValue::DateTime(v) => {
+                let past = match direction {
+                    SortDirection::Asc => DateTimePredicate::After(v),
+                    SortDirection::Desc => DateTimePredicate::Before(v),
+                };
+                (
+                    WhereClause::DateTime(field.clone(), past),
+                    WhereClause::DateTime(field, DateTimePredicate::Equals(v)),
+                )
+            }
+            KeysetValue::Record(v) => {
+                let past = match direction {
+                    SortDirection::Asc => RecordPredicate::GreaterThan(v.clone()),
+                    SortDirection::Desc => RecordPredicate::LessThan(v.clone()),
+                };
+                (
+                    WhereClause::Record(field.clone(), past),
+                    WhereClause::Record(field, RecordPredicate::Equals(v)),
+                )
+            }
+        };
+        let id_past = match direction {
+            SortDirection::Asc => RecordPredicate::GreaterThan(last_id),
+            SortDirection::Desc => RecordPredicate::LessThan(last_id),
+        };
+        self.where_any(vec![
+            vec![past],
+            vec![tie, WhereClause::Record("id".to_string(), id_past)],
+        ])
+    }
+
     /// Add a WHERE clause for null/not-null check on optional fields
     #[must_use]
     pub fn where_null(mut self, field: String, predicate: NullPredicate) -> Self {

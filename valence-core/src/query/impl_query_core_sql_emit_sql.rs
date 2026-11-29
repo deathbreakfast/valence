@@ -79,6 +79,18 @@ impl QueryCore {
                 ))
             }
             WhereClause::Hop(hop) => Self::hop_clause_sql_dialect(hop, table, param_counter),
+            WhereClause::AnyOf(groups) => {
+                let mut terms = Vec::with_capacity(groups.len());
+                let mut params = Vec::new();
+                for group in groups {
+                    super::any_of::check_group(group)?;
+                    let (conditions, mut group_params) =
+                        Self::clauses_to_conditions_sql(group, table, param_counter)?;
+                    params.append(&mut group_params);
+                    terms.push(super::any_of::join_group(&conditions));
+                }
+                Ok((super::any_of::join_terms(&terms, "1 = 0"), params))
+            }
         }
     }
 
@@ -164,8 +176,23 @@ impl QueryCore {
         param_counter: &mut usize,
     ) -> (String, Vec<(String, serde_json::Value)>) {
         if field == "id" {
-            if let StringPredicate::Equals(s) = pred {
-                return Self::string_equals_id_clause_sql_sql(table, s, param_counter);
+            match pred {
+                StringPredicate::Equals(s) => {
+                    return Self::string_equals_id_clause_sql_sql(table, s, param_counter);
+                }
+                StringPredicate::LessThan(s)
+                | StringPredicate::LessThanOrEqual(s)
+                | StringPredicate::GreaterThan(s)
+                | StringPredicate::GreaterThanOrEqual(s) => {
+                    let op = match pred {
+                        StringPredicate::LessThan(_) => "<",
+                        StringPredicate::LessThanOrEqual(_) => "<=",
+                        StringPredicate::GreaterThan(_) => ">",
+                        _ => ">=",
+                    };
+                    return Self::id_order_clause_sql_sql(op, s, param_counter);
+                }
+                _ => {}
             }
         }
         let col = super::sql_document::sql_doc_column(field);
@@ -188,6 +215,13 @@ impl QueryCore {
                 true,
             ),
             StringPredicate::LessThan(s) => ("<", serde_json::Value::String(s.clone()), false),
+            StringPredicate::LessThanOrEqual(s) => {
+                ("<=", serde_json::Value::String(s.clone()), false)
+            }
+            StringPredicate::GreaterThan(s) => (">", serde_json::Value::String(s.clone()), false),
+            StringPredicate::GreaterThanOrEqual(s) => {
+                (">=", serde_json::Value::String(s.clone()), false)
+            }
         };
         let params = vec![(param_key.clone(), value)];
         let sql = if like_escape {
@@ -211,6 +245,20 @@ impl QueryCore {
         (format!("id = ${id_key}"), params)
     }
 
+    /// `id {op} $bare`: the primary key column holds the bare id.
+    fn id_order_clause_sql_sql(
+        op: &str,
+        s: &str,
+        param_counter: &mut usize,
+    ) -> (String, Vec<(String, serde_json::Value)>) {
+        let bare = s
+            .rsplit_once(':')
+            .map_or_else(|| s.to_string(), |(_, id)| id.to_string());
+        let id_key = Self::next_param_key(param_counter);
+        let params = vec![(id_key.clone(), serde_json::Value::String(bare))];
+        (format!("id {op} ${id_key}"), params)
+    }
+
     fn record_clause_sql_sql(
         field: &str,
         pred: &RecordPredicate,
@@ -220,6 +268,23 @@ impl QueryCore {
         let rids = match pred {
             RecordPredicate::Equals(rid) => std::slice::from_ref(rid),
             RecordPredicate::In(rids) => rids.as_slice(),
+            RecordPredicate::GreaterThan(rid) | RecordPredicate::LessThan(rid) => {
+                let op = if matches!(pred, RecordPredicate::GreaterThan(_)) {
+                    ">"
+                } else {
+                    "<"
+                };
+                if field == "id" {
+                    return Self::id_order_clause_sql_sql(op, rid.id(), param_counter);
+                }
+                // Record links persist as `table:id` text.
+                let key = Self::next_param_key(param_counter);
+                let params = vec![(
+                    key.clone(),
+                    serde_json::Value::String(format!("{}:{}", rid.table(), rid.id())),
+                )];
+                return (format!("{col} {op} ${key}"), params);
+            }
         };
         if rids.is_empty() {
             return ("1 = 0".to_string(), Vec::new());

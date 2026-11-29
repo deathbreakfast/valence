@@ -50,6 +50,7 @@ fn leak_ttl_schema(table: &str, seconds: u64) -> &'static Schema {
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: Some(SchemaTtlPolicy {
             seconds,
             mode: "backend_capability".into(),

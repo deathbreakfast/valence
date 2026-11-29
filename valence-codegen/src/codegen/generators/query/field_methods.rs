@@ -4,6 +4,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::LitStr;
 
+use crate::codegen::generators::trait_helpers::keyset_value_for;
 use crate::codegen::schema::SchemaContext;
 
 pub(super) fn collect_field_query_methods(
@@ -114,6 +115,27 @@ pub(super) fn collect_field_query_methods(
                 self
             }
         });
+        if let Some((value_ty, wrap)) = keyset_value_for(field_type_str) {
+            let after_method_name = format_ident!("after_{}", field_name_str);
+            order_by_methods.push(quote! {
+                /// Keyset cursor: rows after the one with this `value` and `last_id` in
+                /// `direction`. Order by this field, then by id, in the same direction.
+                pub fn #after_method_name(
+                    mut self,
+                    value: #value_ty,
+                    last_id: valence::RecordId,
+                    direction: valence::SortDirection,
+                ) -> Self {
+                    self.inner = self.inner.after(
+                        #field_name_lit,
+                        #wrap(value),
+                        last_id,
+                        direction,
+                    );
+                    self
+                }
+            });
+        }
 
         let is_record = field_type_str.starts_with("record<") && field_type_str.ends_with('>');
         let is_string_like = matches!(field_type_str, "string" | "text")

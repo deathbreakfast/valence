@@ -65,11 +65,36 @@ impl QueryCore {
                     params,
                 )
             }
-            StringPredicate::LessThan(s) => {
+            StringPredicate::LessThan(s)
+            | StringPredicate::LessThanOrEqual(s)
+            | StringPredicate::GreaterThan(s)
+            | StringPredicate::GreaterThanOrEqual(s) => {
+                let op = string_order_op(pred);
                 let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
-                (format!("{field} < ${param_key}"), params)
+                (format!("{field} {op} ${param_key}"), params)
             }
         }
+    }
+
+    /// `id {op} type::record($table, $id)`: Surreal orders record ids within a table by id.
+    fn id_order_clause_sql(
+        table: &str,
+        op: &str,
+        s: &str,
+        param_counter: &mut usize,
+    ) -> (String, Vec<(String, serde_json::Value)>) {
+        let bare = s
+            .rsplit_once(':').map_or_else(|| s.to_string(), |(_, id)| id.to_string());
+        let table_key = Self::next_param_key(param_counter);
+        let id_key = Self::next_param_key(param_counter);
+        let params = vec![
+            (table_key.clone(), serde_json::Value::String(table.to_string())),
+            (id_key.clone(), serde_json::Value::String(bare)),
+        ];
+        (
+            format!("id {op} type::record(${table_key}, ${id_key})"),
+            params,
+        )
     }
 
     fn string_clause_sql(
@@ -79,8 +104,17 @@ impl QueryCore {
         param_counter: &mut usize,
     ) -> (String, Vec<(String, serde_json::Value)>) {
         if field == "id" {
-            if let StringPredicate::Equals(s) = pred {
-                return Self::string_equals_id_clause_sql(table, s, param_counter);
+            match pred {
+                StringPredicate::Equals(s) => {
+                    return Self::string_equals_id_clause_sql(table, s, param_counter);
+                }
+                StringPredicate::LessThan(s)
+                | StringPredicate::LessThanOrEqual(s)
+                | StringPredicate::GreaterThan(s)
+                | StringPredicate::GreaterThanOrEqual(s) => {
+                    return Self::id_order_clause_sql(table, string_order_op(pred), s, param_counter);
+                }
+                _ => {}
             }
         }
         Self::string_field_clause_sql(field, pred, param_counter)
@@ -113,11 +147,33 @@ impl QueryCore {
     fn record_clause_sql(
         field: &str,
         pred: &RecordPredicate,
+        table: &str,
         param_counter: &mut usize,
     ) -> (String, Vec<(String, serde_json::Value)>) {
         let rids = match pred {
             RecordPredicate::Equals(rid) => std::slice::from_ref(rid),
             RecordPredicate::In(rids) => rids.as_slice(),
+            RecordPredicate::GreaterThan(rid) | RecordPredicate::LessThan(rid) => {
+                let op = if matches!(pred, RecordPredicate::GreaterThan(_)) {
+                    ">"
+                } else {
+                    "<"
+                };
+                if field == "id" {
+                    return Self::id_order_clause_sql(table, op, rid.id(), param_counter);
+                }
+                let param_key = Self::next_param_key(param_counter);
+                let tb_key = format!("{param_key}_tb");
+                let id_key = format!("{param_key}_id");
+                let params = vec![
+                    (tb_key.clone(), serde_json::json!(rid.table())),
+                    (id_key.clone(), serde_json::json!(rid.id())),
+                ];
+                return (
+                    format!("{field} {op} type::record(${tb_key}, ${id_key})"),
+                    params,
+                );
+            }
         };
         if rids.is_empty() {
             return ("false".to_string(), Vec::new());
@@ -156,5 +212,15 @@ impl QueryCore {
                 format!("({field} IS NOT NONE AND {field} IS NOT NULL)")
             }
         }
+    }
+}
+
+/// Comparison operator for an ordering [`StringPredicate`].
+fn string_order_op(pred: &StringPredicate) -> &'static str {
+    match pred {
+        StringPredicate::LessThan(_) => "<",
+        StringPredicate::LessThanOrEqual(_) => "<=",
+        StringPredicate::GreaterThan(_) => ">",
+        _ => ">=",
     }
 }

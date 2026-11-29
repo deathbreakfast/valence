@@ -411,3 +411,78 @@ valence_schema! {
         "trait `name` should stay indexed"
     );
 }
+
+#[test]
+fn trait_indexes_are_inherited_and_the_model_wins_on_a_name_happy() {
+    let trait_schema = r#"
+use valence::prelude::*;
+
+valence_trait_schema! {
+    Listed {
+        repository: "https://github.com/unified-field-dev/valence",
+        fields: [
+            title: { r#type: FieldType::String, required: true },
+            size: { r#type: FieldType::Integer, required: true },
+        ],
+        indexes: [
+            by_size: { columns: [size desc, id desc] },
+            title_ci: { columns: [lower(title)] },
+        ],
+    }
+}
+"#;
+    let schema = |indexes: &str| {
+        format!(
+            r#"
+use valence::prelude::*;
+
+valence_schema! {{
+    ListedDoc {{
+        repository: "https://github.com/unified-field-dev/valence",
+        table: "listed_doc",
+        version: "0.1.0",
+        traits: [Listed],
+        fields: [
+            id: {{ r#type: FieldType::String, primary_key: true, required: true }},
+        ],
+        {indexes}
+    }}
+}}
+"#
+        )
+    };
+    let trait_path = write_temp_schema_file(trait_schema, "listed_valence_trait.rs");
+    let trait_def = extract_trait_from_file(&fs::read_to_string(&trait_path).expect("read trait"))
+        .expect("parse trait file");
+    let mut trait_defs = HashMap::new();
+    trait_defs.insert(trait_def.name.clone(), trait_def);
+
+    let path = write_temp_schema_file(
+        &schema("indexes: [ title_ci: { columns: [upper(title)] } ],"),
+        "listed_doc_valence_schema.rs",
+    );
+    let generated = generate_from_schema_file(&path, &trait_defs).expect("codegen");
+    let compact: String = generated.split_whitespace().collect();
+    assert!(
+        compact.contains(
+            r#"valence::SchemaIndex{name:"by_size".to_string(),parts:vec![valence::IndexPart{field:"size".to_string(),function:None,desc:true},valence::IndexPart{field:"id".to_string(),function:None,desc:true}],method:valence::IndexMethod::BTree}"#
+        ),
+        "trait index should be inherited: {compact}"
+    );
+    assert!(
+        compact.contains("function:Some(valence::IndexFunction::Upper)"),
+        "the model's own title_ci wins"
+    );
+    assert!(
+        !compact.contains("IndexFunction::Lower"),
+        "trait title_ci is shadowed"
+    );
+
+    // Indexes on trait fields are checked against the merged fields.
+    let bad = write_temp_schema_file(
+        &schema("indexes: [ nope: { columns: [missing] } ],"),
+        "listed_doc_bad_valence_schema.rs",
+    );
+    let err = generate_from_schema_file(&bad, &trait_defs).expect_err("unknown field");
+    assert!(err.to_string().contains("unknown field `missing`"), "{err}");
+}

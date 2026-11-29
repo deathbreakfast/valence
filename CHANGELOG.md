@@ -9,11 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Keyset paging. `StringPredicate` gains `GreaterThan`, `GreaterThanOrEqual` and
+  `LessThanOrEqual`, and `RecordPredicate` gains `GreaterThan` and `LessThan`; on the `id` field
+  they compare the bare id. `QueryCore::where_any` adds one `(a AND b) OR (c)` term next to the
+  query's other filters (`union_with` ORs whole queries), and `QueryCore::after(field, value,
+  last_id, direction)` builds the `(field > x) OR (field = x AND id > y)` cursor from a
+  `KeysetValue`. Model and trait query builders get `after_<field>` for integer, string, enum,
+  datetime and record fields, plus `where_id`; model builders also get `where_any`.
+- `QueryCore::count_values(group_by, ..)` counts readable rows, optionally grouped, with the
+  same windowed read and privacy filters as `sum_values`. Model query builders get `count` and
+  `count_by`.
+- `indexes:` block on `valence_schema!` and `valence_trait_schema!`:
+  `name: { columns: [a, lower(b), c desc], method: trigram }`. Implementors inherit a trait's
+  indexes through codegen, and the model's own index wins on a name clash. SQLite and Postgres
+  typed-table sync create them as `valence_ix_<table>_<name>`. A trigram index is a Postgres
+  `pg_trgm` GIN index, created only when the extension is installed and skipped on SQLite. They
+  land in the new `Schema::indexes` (`SchemaIndex`). **Breaking for hand-built metadata:** code
+  that builds a `Schema` literal now needs `indexes: Vec::new()`.
 - `personal: true` field attribute in `valence_schema!` and `valence_trait_schema!` marks a field as
   personal data. It lands in `SchemaField::personal`, and `Schema::personal_fields()` lists those
   fields so the Data uses pages can show them. The legacy `gdpr_compliant` key still parses and
   still does nothing. **Breaking for hand-built metadata:** `SchemaField` gained a public field, so
   code that builds a `SchemaField` literal by hand now needs `personal: false`.
+
+### Fixed
+
+- A multi-table trait query now keeps its order inside each table's fetch and asks each table
+  for `offset + limit` rows, so an ordered page across tables is correct when it fits in one
+  backend window. Before, each table returned up to 1,000 unordered rows, which were merged
+  afterwards.
 
 ### Security
 

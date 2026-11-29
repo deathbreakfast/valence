@@ -17,6 +17,13 @@ pub const MAX_QUERY_OFFSET: u32 = 1_000_000;
 /// privacy hides rows inside the window.
 pub const MAX_QUERY_HIDDEN_SCAN: u32 = 10_000;
 
+#[cfg(any(
+    feature = "compiler-surreal",
+    feature = "compiler-sql",
+    feature = "compiler-mongodb",
+    feature = "compiler-redis",
+    feature = "compiler-indradb",
+))]
 mod any_of;
 mod predicates;
 #[cfg(any(

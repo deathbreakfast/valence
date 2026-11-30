@@ -420,12 +420,21 @@ impl QueryCore {
     /// Sum an integer or currency `field` over every row the actor can read, optionally
     /// grouped by `group_by`.
     ///
-    /// The query's filters apply. Rows are read in windows of [`super::MAX_QUERY_LIMIT`]
-    /// through [`Self::execute_with_stats`] and [`Self::resume_at`], so the same connection,
-    /// hop, pending-deletion, entity and field read privacy as [`Self::execute`] decides
-    /// which rows count, and the total is not capped at one window. Rows without the field
-    /// (including rows whose field privacy hid it) are skipped. Groups come back in the
-    /// order their first row was read; an ungrouped sum returns one group with key `None`.
+    /// The query's filters apply, and the same connection, hop, pending-deletion, entity and
+    /// field read privacy as [`Self::execute`] decides which rows count. Rows without the
+    /// field (including rows whose field privacy hid it) are skipped. Groups come back in
+    /// the order their first row is read by ascending id; an ungrouped sum returns one group
+    /// with key `None`.
+    ///
+    /// On SQLite and Postgres the sum runs as one `SELECT … GROUP BY` when every rule of the
+    /// table's Read policy (and its traits') has a [`crate::privacy::RowFilter`]
+    /// ([`crate::PolicyEvaluator::read_row_filter`]: the built-in owner, public, signed-in,
+    /// system-only and block-all rules do). Rows pending deletion are summed by id and
+    /// subtracted. Otherwise, or when the read defers to an edge, the summed or grouped
+    /// field has its own read policy, or the query filters on connections or hops, rows are
+    /// read in windows of [`super::MAX_QUERY_LIMIT`] through [`Self::execute_with_stats`] and
+    /// [`Self::resume_at`] and checked one by one. Both paths return the same groups, and
+    /// neither caps the total at one window. Other backends always read rows.
     ///
     /// The query's projection, ordering, grouping, limit and offset are ignored.
     ///
@@ -441,98 +450,68 @@ impl QueryCore {
         valence: &Valence,
         purpose: crate::data_use::DataUsePurpose,
     ) -> Result<Vec<SumGroup>> {
-        crate::safe_ident::assert_safe_ident(field)?;
-        let mut groups: Vec<SumGroup> = Vec::new();
-        let mut index: std::collections::HashMap<Option<String>, usize> =
-            std::collections::HashMap::new();
-        self.for_each_readable_row("sum_values", group_by, valence, purpose, |row| {
-            let Some((amount, currency)) = sum_operand(field, row.get(field))? else {
-                return Ok(());
-            };
-            let key = group_by.and_then(|g| sum_group_key(row.get(g)));
-            let slot = *index.entry(key.clone()).or_insert_with(|| {
-                groups.push(SumGroup {
-                    key,
-                    sum: 0,
-                    currency,
-                    rows: 0,
-                });
-                groups.len() - 1
-            });
-            let group = &mut groups[slot];
-            if group.currency != currency {
-                return Err(Error::Validation(format!(
-                    "sum_values: {field} mixes currencies within one group"
-                )));
-            }
-            group.sum = group.sum.checked_add(amount).ok_or_else(|| {
-                Error::Validation(format!("sum_values: {field} sum overflowed i64"))
-            })?;
-            group.rows += 1;
-            Ok(())
-        })
-        .await?;
-        if group_by.is_none() && groups.is_empty() {
-            groups.push(SumGroup {
-                key: None,
-                sum: 0,
-                currency: None,
-                rows: 0,
-            });
-        }
+        let (groups, _) = self
+            .aggregate_values(Some(field), group_by, None, valence, purpose)
+            .await?;
         Ok(groups)
     }
 
-    /// Count every row the actor can read, optionally grouped by `group_by`.
+    /// Count the rows the actor can read, optionally grouped by `group_by`.
     ///
-    /// Rows are read like [`Self::sum_values`]: in windows of [`super::MAX_QUERY_LIMIT`]
-    /// under the same connection, hop, pending-deletion, entity and field read privacy as
-    /// [`Self::execute`], so hidden rows are never counted and the count is not capped at
-    /// one window. Rows whose group field is missing, null or hidden by field privacy count
-    /// under key `None`. Groups come back in the order their first row was read; an
-    /// ungrouped count returns one group with key `None`.
-    ///
-    /// The query's projection, ordering, grouping, limit and offset are ignored.
+    /// Works like [`Self::sum_values`] without a summed field: the query's filters and the
+    /// same read privacy as [`Self::execute`] apply, the count runs in SQL on SQLite and
+    /// Postgres when the Read policy allows it, and otherwise rows are read and checked.
+    /// Rows whose group field is hidden by field privacy, missing or null count under key
+    /// `None`. An ungrouped count returns one group with key `None`.
     ///
     /// # Errors
     ///
-    /// [`Error::Validation`] for an unsafe group field name or a trait-union query; otherwise
-    /// any error [`Self::execute_with_stats`] returns.
+    /// [`Error::Validation`] for an unsafe field name or a trait-union query; otherwise any
+    /// error [`Self::execute_with_stats`] returns.
     pub async fn count_values(
         self,
         group_by: Option<&str>,
         valence: &Valence,
         purpose: crate::data_use::DataUsePurpose,
     ) -> Result<Vec<CountGroup>> {
-        let mut groups: Vec<CountGroup> = Vec::new();
-        let mut index: std::collections::HashMap<Option<String>, usize> =
-            std::collections::HashMap::new();
-        self.for_each_readable_row("count_values", group_by, valence, purpose, |row| {
-            let key = group_by.and_then(|g| sum_group_key(row.get(g)));
-            let slot = *index.entry(key.clone()).or_insert_with(|| {
-                groups.push(CountGroup { key, rows: 0 });
-                groups.len() - 1
-            });
-            groups[slot].rows += 1;
-            Ok(())
-        })
-        .await?;
-        if group_by.is_none() && groups.is_empty() {
-            groups.push(CountGroup { key: None, rows: 0 });
-        }
-        Ok(groups)
+        let (groups, _) = self
+            .aggregate_values(None, group_by, None, valence, purpose)
+            .await?;
+        Ok(groups
+            .into_iter()
+            .map(|g| CountGroup {
+                key: g.key,
+                rows: g.rows,
+            })
+            .collect())
     }
 
-    /// Feed every row the actor can read to `visit`, one window at a time, ordered by id and
-    /// resumed with [`Self::resume_at`]. Shared by the aggregates.
-    async fn for_each_readable_row(
+    /// Shared body of [`Self::sum_values`] (`field` set) and [`Self::count_values`]
+    /// (`field` `None`, every `sum` is 0), also reporting which path ran.
+    ///
+    /// `path` forces [`AggregatePath::Rows`]; `None` picks SQL when it can. Test seam for
+    /// checking that both paths agree.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sum_values`].
+    #[doc(hidden)]
+    pub async fn aggregate_values(
         mut self,
-        op: &str,
+        field: Option<&str>,
         group_by: Option<&str>,
+        path: Option<AggregatePath>,
         valence: &Valence,
         purpose: crate::data_use::DataUsePurpose,
-        mut visit: impl FnMut(&serde_json::Value) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<(Vec<SumGroup>, AggregatePath)> {
+        let op = if field.is_some() {
+            "sum_values"
+        } else {
+            "count_values"
+        };
+        if let Some(field) = field {
+            crate::safe_ident::assert_safe_ident(field)?;
+        }
         if let Some(group) = group_by {
             crate::safe_ident::assert_safe_ident(group)?;
         }
@@ -551,19 +530,97 @@ impl QueryCore {
         self.limit = Some(super::MAX_QUERY_LIMIT);
         self.offset = None;
         self.resume_at = None;
+
+        #[cfg(feature = "compiler-sql")]
+        let groups = if path == Some(AggregatePath::Rows) {
+            None
+        } else {
+            let pushed = match self.aggregate_pushdown_plan(field, group_by, valence) {
+                Some(plan) => {
+                    self.aggregate_pushdown(&plan, field, group_by, valence)
+                        .await?
+                }
+                None => None,
+            };
+            tracing::debug!(table = %self.table, op, pushed_down = pushed.is_some());
+            pushed
+        };
+        // Without the SQL compiler there is nothing to push down to.
+        #[cfg(not(feature = "compiler-sql"))]
+        let groups: Option<Vec<SumGroup>> = {
+            let _ = path;
+            None
+        };
+        let (mut groups, taken) = match groups {
+            Some(groups) => (groups, AggregatePath::Sql),
+            None => (
+                self.aggregate_rows(field, group_by, valence, purpose).await?,
+                AggregatePath::Rows,
+            ),
+        };
+        if group_by.is_none() && groups.is_empty() {
+            groups.push(SumGroup {
+                key: None,
+                sum: 0,
+                currency: None,
+                rows: 0,
+            });
+        }
+        Ok((groups, taken))
+    }
+
+    /// Row-loading aggregate: read every window and fold the readable rows into groups.
+    async fn aggregate_rows(
+        mut self,
+        field: Option<&str>,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<SumGroup>> {
+        let mut groups: Vec<SumGroup> = Vec::new();
+        let mut index: std::collections::HashMap<Option<String>, usize> =
+            std::collections::HashMap::new();
         loop {
             let (rows, stats) = self
                 .clone()
                 .execute_with_stats::<serde_json::Value>(valence, purpose)
                 .await?;
-            for row in &rows {
-                visit(row)?;
+            for row in rows {
+                let (amount, currency) = match field {
+                    Some(field) => match sum_operand(field, row.get(field))? {
+                        Some(operand) => operand,
+                        None => continue,
+                    },
+                    None => (0, None),
+                };
+                let key = group_by.and_then(|g| sum_group_key(row.get(g)));
+                let slot = *index.entry(key.clone()).or_insert_with(|| {
+                    groups.push(SumGroup {
+                        key,
+                        sum: 0,
+                        currency,
+                        rows: 0,
+                    });
+                    groups.len() - 1
+                });
+                let group = &mut groups[slot];
+                let field = field.unwrap_or_default();
+                if group.currency != currency {
+                    return Err(Error::Validation(format!(
+                        "sum_values: {field} mixes currencies within one group"
+                    )));
+                }
+                group.sum = group.sum.checked_add(amount).ok_or_else(|| {
+                    Error::Validation(format!("sum_values: {field} sum overflowed i64"))
+                })?;
+                group.rows += 1;
             }
             match stats.resume {
                 Some(position) => self.resume_at = Some(position),
-                None => return Ok(()),
+                None => break,
             }
         }
+        Ok(groups)
     }
 
     async fn post_filter_connection_privacy<T>(
@@ -805,7 +862,7 @@ fn sum_operand(
 }
 
 /// Group key for one row: strings as-is, record refs as their id, null or missing as `None`.
-fn sum_group_key(value: Option<&serde_json::Value>) -> Option<String> {
+pub(super) fn sum_group_key(value: Option<&serde_json::Value>) -> Option<String> {
     match value? {
         serde_json::Value::Null => None,
         serde_json::Value::String(s) => Some(s.clone()),

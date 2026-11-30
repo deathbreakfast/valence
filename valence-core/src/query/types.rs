@@ -116,6 +116,16 @@ pub struct CountGroup {
     pub rows: u64,
 }
 
+/// Which path [`QueryCore::aggregate_values`] took.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AggregatePath {
+    /// One `SELECT … GROUP BY` with the Read policy as a `WHERE` term.
+    Sql,
+    /// Every readable row loaded and folded in Rust.
+    Rows,
+}
+
 /// Core query builder that compiles per registered engine.
 #[derive(Debug, Clone)]
 pub struct QueryCore {

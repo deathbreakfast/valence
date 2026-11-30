@@ -3,6 +3,8 @@
 mod checks;
 pub mod definitions;
 
+pub(crate) use checks::builtin_read_row_filter;
+
 pub use definitions::{common, helpers, owner};
 
 #[cfg(test)]

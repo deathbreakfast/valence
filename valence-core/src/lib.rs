@@ -172,13 +172,14 @@ pub use ports::extensions::PortExtensions;
 pub use ports::secrets::{EnvSecretProvider, NoOpSecretProvider, SecretProvider};
 pub use privacy::{
     parent_op_for_defer, privacy_bypass_active, PolicyEvaluator, PrivacyEvaluator,
-    PrivacyOperation, PrivacyRule, DEFER_TO_EDGE_MAX_DEPTH, PRIVACY_BYPASS_ENV,
+    PrivacyOperation, PrivacyRule, RowFilter, DEFER_TO_EDGE_MAX_DEPTH, PRIVACY_BYPASS_ENV,
     PRIVACY_BYPASS_FORCE_ON_ENV,
 };
 pub use query::{
-    CountGroup, DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate, KeysetValue,
-    NullPredicate, QueryCore, QueryStats, RecordPredicate, SortDirection, StringPredicate,
-    SumGroup, WhereClause, MAX_QUERY_HIDDEN_SCAN, MAX_QUERY_LIMIT, MAX_QUERY_OFFSET,
+    AggregatePath, CountGroup, DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate,
+    KeysetValue, NullPredicate, QueryCore, QueryStats, RecordPredicate, SortDirection,
+    StringPredicate, SumGroup, WhereClause, MAX_QUERY_HIDDEN_SCAN, MAX_QUERY_LIMIT,
+    MAX_QUERY_OFFSET,
 };
 pub use query_compiler::QueryCompiler;
 pub use query_compiler_registry::{

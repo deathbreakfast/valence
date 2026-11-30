@@ -37,6 +37,7 @@ pub fn is_declared_data_use_method(method: &str) -> bool {
         | "distinct_values"
         | "sum_values"
         | "count_values"
+        | "aggregate_values"
         // Generated `count` / `count_by` wrappers. Listed by name: a bare `.count()` on an
         // iterator takes no purpose argument, so it never becomes a catalog row.
         | "count"

@@ -12,6 +12,19 @@ impl QueryCore {
         }
         let select_clause = super::sql_document::sql_select_clause(self.projection.as_ref());
         let mut query = format!("SELECT {select_clause} FROM {}", self.table.trim());
+        let (where_parts, params) = self.sql_where_parts()?;
+        if !where_parts.is_empty() {
+            query.push_str(" WHERE ");
+            query.push_str(&where_parts.join(" AND "));
+        }
+
+        self.append_group_order_limit_sql(&mut query);
+        Ok((query, params))
+    }
+
+    /// The `AND`-joined terms of [`Self::to_sql`]'s `WHERE` clause and their parameters:
+    /// hop source, search, OR groups, then flat clauses.
+    pub(crate) fn sql_where_parts(&self) -> Result<(Vec<String>, Vec<(String, serde_json::Value)>)> {
         let mut params = Vec::new();
         let mut param_counter = 0;
         let mut where_parts = Vec::new();
@@ -26,14 +39,7 @@ impl QueryCore {
         self.append_search_where_sql(&mut where_parts, &mut params, &mut param_counter);
         self.append_or_group_where_sql(&mut where_parts, &mut params, &mut param_counter)?;
         self.append_flat_where_sql(&mut where_parts, &mut params, &mut param_counter)?;
-
-        if !where_parts.is_empty() {
-            query.push_str(" WHERE ");
-            query.push_str(&where_parts.join(" AND "));
-        }
-
-        self.append_group_order_limit_sql(&mut query);
-        Ok((query, params))
+        Ok((where_parts, params))
     }
 
     fn append_or_group_where_sql(

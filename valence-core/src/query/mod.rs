@@ -19,6 +19,8 @@ pub const MAX_QUERY_HIDDEN_SCAN: u32 = 10_000;
 
 #[cfg(feature = "compiler-sql")]
 mod aggregate_pushdown;
+#[cfg(feature = "compiler-sql")]
+mod aggregate_sql;
 #[cfg(any(
     feature = "compiler-surreal",
     feature = "compiler-sql",

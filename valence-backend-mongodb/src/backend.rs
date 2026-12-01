@@ -396,6 +396,52 @@ impl DatabaseBackend for MongoBackend {
         Ok(Self::doc_to_row(table, id, updated))
     }
 
+    async fn compare_and_merge_record(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        expected: &Value,
+        patch: Value,
+    ) -> Result<Value> {
+        if field == "id" || field == "_id" {
+            return Err(Error::Validation(format!(
+                "{table}.{field} can't guard a compare-and-set"
+            )));
+        }
+        self.check_unique_fields(table, &patch, Some(id)).await?;
+        let coll = self.collection(table);
+        // `{field: null}` also matches a document without `field`, as the contract asks.
+        let filter = doc! { "_id": id, field: Self::value_to_bson(expected) };
+        let partial_doc = body_document(&patch);
+        // One filtered update: the guard and the write are a single atomic step.
+        let matched = if partial_doc.is_empty() {
+            coll.find_one(filter)
+                .await
+                .map_err(|e| Error::database(e.to_string()))?
+        } else {
+            coll.find_one_and_update(filter, doc! { "$set": partial_doc })
+                .return_document(ReturnDocument::After)
+                .await
+                .map_err(|e| {
+                    if e.to_string().contains("duplicate key") {
+                        Error::database(format!("duplicate unique index value for {table}"))
+                    } else {
+                        Error::database(e.to_string())
+                    }
+                })?
+        };
+        if let Some(updated) = matched {
+            return Ok(Self::doc_to_row(table, id, updated));
+        }
+        if self.get_record(table, id).await?.is_none() {
+            return Err(Error::NotFound(format!("{table}:{id}")));
+        }
+        Err(Error::Conflict(format!(
+            "{table}:{id}: {field} changed since it was read"
+        )))
+    }
+
     async fn upsert_record(&self, table: &str, id: &str, content: Value) -> Result<Value> {
         if self.get_record(table, id).await?.is_some() {
             self.update_record(table, id, content).await

@@ -61,3 +61,52 @@ where
 {
     ensure_typed_table(db, layout).await
 }
+
+/// Compare-and-set merge for [`valence_core::backend::DatabaseBackend::compare_and_merge_record`].
+///
+/// One `UPDATE ... WHERE` statement, so the guard and the write are atomic. A missing field
+/// compares as `null` (`NONE` in Surreal). `patch` must already have its `id` stripped.
+///
+/// # Errors
+///
+/// [`Error::NotFound`] when the row is absent, [`Error::Conflict`] when `field` holds another
+/// value, and [`Error::Validation`] for an unsafe or `id` guard field.
+pub async fn compare_and_merge_json<C>(
+    db: &Surreal<C>,
+    table: &str,
+    id: &str,
+    field: &str,
+    expected: &serde_json::Value,
+    patch: serde_json::Value,
+) -> Result<serde_json::Value>
+where
+    C: Connection,
+{
+    if field.is_empty()
+        || field == "id"
+        || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(Error::Validation(format!(
+            "{table}.{field} can't guard a compare-and-set"
+        )));
+    }
+    ensure_schemaless_table(db, table).await?;
+    let q =
+        format!("UPDATE $rid MERGE $patch WHERE (`{field}` ?? NONE) = $expected RETURN VALUE id");
+    let mut response = db
+        .query(&q)
+        .bind(("rid", crate::record_id::surreal_record_id_for(table, id)))
+        .bind(("patch", json_to_surreal_content_value(patch)))
+        .bind(("expected", json_to_surreal_content_value(expected.clone())))
+        .await
+        .map_err(db_err)?;
+    let updated: Vec<surrealdb::types::RecordId> = response.take(0).map_err(db_err)?;
+    let row = select_record_json(db, table, id).await?;
+    match row {
+        Some(row) if !updated.is_empty() => Ok(row),
+        Some(_) => Err(Error::Conflict(format!(
+            "{table}:{id}: {field} changed since it was read"
+        ))),
+        None => Err(Error::NotFound(format!("{table}:{id}"))),
+    }
+}

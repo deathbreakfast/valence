@@ -21,6 +21,7 @@ valence-codegen = { path = "../../valence-codegen", package = "uf-valence-codege
 ignored = ["async-trait", "serde", "serde_json"]
 
 [dev-dependencies]
+valence = { path = "../../valence", features = ["mem", "sqlite"], package = "uf-valence" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [lints]

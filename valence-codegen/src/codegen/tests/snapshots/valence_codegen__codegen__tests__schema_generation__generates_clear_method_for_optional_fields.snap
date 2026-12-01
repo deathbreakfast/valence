@@ -1193,6 +1193,115 @@ impl TestNotification {
             );
         Ok(())
     }
+    /// Queue a compare-and-set update on `batch`: like `update_if`, but the guard is
+    /// checked when the batch commits, as part of the same all-or-nothing unit.
+    ///
+    /// Privacy is checked now, as in `batch_update`, and the guard `field` must be
+    /// readable by the batch's actor. Set the new version (or whatever `field` holds) on
+    /// `data` yourself. Nothing is written until `batch.commit()`.
+    ///
+    /// # Errors
+    ///
+    /// `Error::NotFound` when the row is missing and `Error::Privacy` when a policy
+    /// denies the update or hides `field`. At commit, `Error::Conflict` when `field` no
+    /// longer equals `expected`, and then no row of the batch is written.
+    pub async fn batch_update_if<'v>(
+        id: &str,
+        data: Self,
+        field: &str,
+        expected: serde_json::Value,
+        batch: &mut valence::ModelBatch<'v>,
+        purpose: valence::DataUsePurpose,
+    ) -> valence::Result<()> {
+        let _ = purpose;
+        let valence = batch.valence();
+        data.check_update_privacy(valence).await?;
+        let mut record = serde_json::to_value(&data).map_err(valence::Error::from)?;
+        Self::__assert_unique_constraints_for_record(&record, Some(id), valence).await?;
+        let __stored = valence::QueryCore::get_stored_record_json(
+                <Self as valence::Model>::table_name(),
+                id,
+                valence,
+                valence::use_!(
+                    r"When a model **queues a guarded row update in a batch**, we **load the stored row first** so Update privacy is checked against what is actually saved. The same request path building the batch uses this load."
+                ),
+            )
+            .await?
+            .ok_or_else(|| valence::Error::NotFound(
+                format!("{}:{}", < Self as valence::Model > ::table_name(), id),
+            ))?;
+        valence::PrivacyEvaluator::check_entity_access(
+                Self::__schema_metadata()?,
+                valence::PrivacyOperation::Update,
+                &__stored,
+                valence,
+            )
+            .await?;
+        let (__visible, __hidden) = valence::PrivacyEvaluator::filter_entity_fields(
+            Self::__schema_metadata()?,
+            &__stored,
+            valence.actor(),
+        )?;
+        if __hidden.iter().any(|h| h == field) {
+            return Err(
+                valence::Error::Privacy(
+                    format!(
+                        "{}.{} is hidden from this viewer, so it can't guard an update",
+                        < Self as valence::Model > ::table_name(), field
+                    ),
+                ),
+            );
+        }
+        let __visible = serde_json::Value::Object(__visible.into_iter().collect());
+        valence::PrivacyEvaluator::check_field_update_access(
+            Self::__schema_metadata()?,
+            Some(&__visible),
+            &record,
+            valence.actor(),
+        )?;
+        valence::drop_unset_hidden_fields(&mut record, &__hidden);
+        let before_snapshot = <Self as valence::Model>::get(
+                id,
+                valence,
+                valence::DataUsePurpose::framework_nested(),
+            )
+            .await?;
+        let op = valence::WriteOp::CompareAndMerge {
+            table: <Self as valence::Model>::table_name().to_string(),
+            id: id.to_string(),
+            field: field.to_string(),
+            expected,
+            patch: record,
+        };
+        batch
+            .push_checked(
+                op,
+                move |row| async move {
+                    let updated: Self = serde_json::from_value(row)
+                        .map_err(valence::Error::from)?;
+                    if let Some(__rid) = updated.id() {
+                        valence::read_cache::invalidate(
+                            <Self as valence::Model>::table_name(),
+                            __rid.id(),
+                        );
+                    }
+                    let field_changes = TestNotificationFieldChanges::compute(
+                        before_snapshot.as_ref(),
+                        Some(&updated),
+                    );
+                    let mutation = valence::Mutation::new(
+                        valence::MutationKind::Update,
+                        before_snapshot,
+                        Some(updated),
+                        field_changes,
+                        valence,
+                    );
+                    Self::dispatch_side_effects(&mutation).await;
+                    Ok(())
+                },
+            );
+        Ok(())
+    }
 }
 impl TestNotification {
     /// Start a type-safe query with a declared data use.

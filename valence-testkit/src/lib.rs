@@ -32,6 +32,7 @@ mod admin_contract;
 mod backend_contract;
 mod batch_contract;
 mod bootstrap;
+mod cas_contract;
 mod catalog;
 mod delete_now;
 mod deletion_capture;
@@ -55,6 +56,7 @@ pub use admin_contract::{run_admin_contract, run_admin_contract_for, run_admin_c
 pub use backend_contract::{run_backend_contract, run_row_filter_parity};
 pub use batch_contract::run_apply_batch_contract;
 pub use bootstrap::{BootstrapMode, BootstrapSession, WireBackendOptions};
+pub use cas_contract::run_compare_and_merge_contract;
 pub use catalog::{
     catalog_for_storage, e2e_storage_backends, embedded_catalog, run_catalog_entry, CatalogEntry,
     PathKind,

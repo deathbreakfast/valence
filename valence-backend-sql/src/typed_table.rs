@@ -1326,6 +1326,84 @@ pub async fn merge_record_typed_postgres(
     Ok(row_from_sqlx_postgres(&layout.table, layout, &row))
 }
 
+/// Compare-and-set partial-column write (Postgres): see
+/// [`compare_and_merge_record_typed_sqlite`]. The guard uses `IS NOT DISTINCT FROM`, so `null`
+/// matches `null`.
+///
+/// # Errors
+///
+/// [`Error::NotFound`] when the row is absent, [`Error::Conflict`] when `field` holds another
+/// value, and [`Error::Validation`] when `field` isn't a column of `layout`.
+pub async fn compare_and_merge_record_typed_postgres(
+    conn: &mut sqlx::PgConnection,
+    layout: &StorageLayout,
+    id: &str,
+    field: &str,
+    expected: &Value,
+    patch: Value,
+    ensured: &WriteEnsureCache,
+) -> Result<Value> {
+    let guard = layout
+        .fields
+        .iter()
+        .find(|f| f.name == field && f.name != "id")
+        .ok_or_else(|| {
+            Error::Validation(format!(
+                "{}.{field} is not a column, so it can't guard a compare-and-set",
+                layout.table
+            ))
+        })?;
+    ensure_layout_for_write_postgres(&mut *conn, layout, ensured).await?;
+    let (_, fields) = split_record_fields(patch);
+    let data: Vec<&LayoutField> = layout
+        .fields
+        .iter()
+        .filter(|f| f.name != "id" && fields.contains_key(&f.name))
+        .collect();
+    let id_col = quote_sql_ident("id");
+    let sets = if data.is_empty() {
+        format!("{id_col} = {id_col}")
+    } else {
+        data.iter()
+            .enumerate()
+            .map(|(i, f)| format!("{} = ${}", quote_sql_ident(&f.name), i + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let id_ph = data.len() + 1;
+    let guard_ph = data.len() + 2;
+    let q = format!(
+        "UPDATE {} SET {sets} WHERE {id_col} = ${id_ph} AND {} IS NOT DISTINCT FROM ${guard_ph} \
+         RETURNING *",
+        quote_sql_ident(&layout.table),
+        quote_sql_ident(&guard.name)
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for f in &data {
+        let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
+        query = bind_postgres(query, f.storage, &val)?;
+    }
+    query = query.bind(id);
+    query = bind_postgres(query, guard.storage, expected)?;
+    let row = query
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_write_err_postgres(&layout.table, e))?;
+    if let Some(row) = row {
+        return Ok(row_from_sqlx_postgres(&layout.table, layout, &row));
+    }
+    if get_record_typed_postgres(&mut *conn, &layout.table, id)
+        .await?
+        .is_none()
+    {
+        return Err(Error::NotFound(format!("{}:{id}", layout.table)));
+    }
+    Err(Error::Conflict(format!(
+        "{}:{id}: {field} changed since it was read",
+        layout.table
+    )))
+}
+
 /// Map a sqlx SQLite row with arbitrary columns into Valence JSON (SELECT *).
 ///
 /// SQLite type affinity lets `try_get::<String>` succeed for INTEGER columns

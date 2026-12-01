@@ -25,11 +25,12 @@ pub use document::{ensure_table, row_from_body, upsert_body_fields, EDGES_TABLE,
 pub use edges::{ensure_edges_table, get_edge_targets, relate_edge, unrelate_edge};
 pub use merge::json_merge;
 pub use postgres_ops::{
-    apply_ttl_policy_postgres, create_record_postgres, define_index_postgres,
-    define_unique_index_postgres, delete_record_postgres, ensure_edges_postgres,
-    ensure_table_postgres, execute_select_postgres, get_edge_sources_postgres,
-    get_edge_targets_postgres, get_record_postgres, merge_record_postgres, relate_edge_postgres,
-    scan_edges_postgres, unrelate_edge_postgres, update_record_postgres,
+    apply_ttl_policy_postgres, compare_and_merge_record_postgres, create_record_postgres,
+    define_index_postgres, define_unique_index_postgres, delete_record_postgres,
+    ensure_edges_postgres, ensure_table_postgres, execute_select_postgres,
+    get_edge_sources_postgres, get_edge_targets_postgres, get_record_postgres,
+    merge_record_postgres, relate_edge_postgres, scan_edges_postgres, unrelate_edge_postgres,
+    update_record_postgres,
 };
 pub use query::{
     decode_select_rows, extract_ids, first_count, prepare_compiled, prepare_compiled_postgres,
@@ -48,8 +49,8 @@ pub use sqlite_ops::{
     update_record_sqlite,
 };
 pub use typed_table::{
-    declared_index_ddl, define_declared_indexes_postgres, define_declared_indexes_sqlite,
-    ensure_typed_table_postgres, ensure_typed_table_sqlite, inspect_typed_layout_postgres,
-    inspect_typed_layout_sqlite, scan_table_typed_postgres, scan_table_typed_sqlite,
-    sync_typed_table_postgres, sync_typed_table_sqlite, WriteEnsureCache,
+    compare_and_merge_record_typed_postgres, declared_index_ddl, define_declared_indexes_postgres,
+    define_declared_indexes_sqlite, ensure_typed_table_postgres, ensure_typed_table_sqlite,
+    inspect_typed_layout_postgres, inspect_typed_layout_sqlite, scan_table_typed_postgres,
+    scan_table_typed_sqlite, sync_typed_table_postgres, sync_typed_table_sqlite, WriteEnsureCache,
 };

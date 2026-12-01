@@ -61,6 +61,7 @@ fn base_schema(name: &str, connections: Vec<SchemaConnection>) -> &'static Schem
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,

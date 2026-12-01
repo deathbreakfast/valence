@@ -176,9 +176,9 @@ pub use privacy::{
     PRIVACY_BYPASS_FORCE_ON_ENV,
 };
 pub use query::{
-    DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate, NullPredicate, QueryCore,
-    QueryStats, RecordPredicate, SortDirection, StringPredicate, SumGroup, MAX_QUERY_HIDDEN_SCAN,
-    MAX_QUERY_LIMIT, MAX_QUERY_OFFSET,
+    CountGroup, DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate, KeysetValue,
+    NullPredicate, QueryCore, QueryStats, RecordPredicate, SortDirection, StringPredicate,
+    SumGroup, WhereClause, MAX_QUERY_HIDDEN_SCAN, MAX_QUERY_LIMIT, MAX_QUERY_OFFSET,
 };
 pub use query_compiler::QueryCompiler;
 pub use query_compiler_registry::{
@@ -206,9 +206,9 @@ pub use schema::{
     SchemaMetadataStruct, SchemaRegistry,
 };
 pub use schema_api::{
-    drop_unset_hidden_fields, first_unset_field, ForeignKeyRef, Schema, SchemaConnection,
-    SchemaEdge, SchemaField, SchemaMeta, SchemaPolicies, SchemaPolicyRule, SchemaPolicyRules,
-    SchemaPrivacy,
+    drop_unset_hidden_fields, first_unset_field, ForeignKeyRef, IndexFunction, IndexMethod,
+    IndexPart, Schema, SchemaConnection, SchemaEdge, SchemaField, SchemaIndex, SchemaMeta,
+    SchemaPolicies, SchemaPolicyRule, SchemaPolicyRules, SchemaPrivacy,
 };
 pub use schema_types::{FieldType, JsonAsSerdeError, Role, Validator};
 pub use side_effect::{FieldChange, Mutation, MutationKind, SideEffect};

@@ -48,6 +48,7 @@ pub use sqlite_ops::{
     update_record_sqlite,
 };
 pub use typed_table::{
+    declared_index_ddl, define_declared_indexes_postgres, define_declared_indexes_sqlite,
     ensure_typed_table_postgres, ensure_typed_table_sqlite, inspect_typed_layout_postgres,
     inspect_typed_layout_sqlite, scan_table_typed_postgres, scan_table_typed_sqlite,
     sync_typed_table_postgres, sync_typed_table_sqlite, WriteEnsureCache,

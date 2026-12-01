@@ -101,7 +101,13 @@ fn row_field_cmp(
     let Some(actual) = nested_field(row, field) else {
         return false;
     };
-    let Some(ord) = compare_json_values(actual, threshold) else {
+    // Only ids and `{ table, id }` links are rewritten; plain text may contain `:`.
+    let actual = if field == "id" || actual.is_object() {
+        record_compare_operand(actual, threshold)
+    } else {
+        actual.clone()
+    };
+    let Some(ord) = compare_json_values(&actual, threshold) else {
         return false;
     };
     match op {
@@ -110,6 +116,38 @@ fn row_field_cmp(
         "<" => ord.is_lt(),
         "<=" => ord.is_le(),
         _ => false,
+    }
+}
+
+/// Record links and ids compare in the form of `threshold`: a `table:id` threshold against
+/// the full `table:id`, a bare threshold against the bare id. `{ table, id }` objects and
+/// `table:id` strings are rewritten to match; other values pass through.
+fn record_compare_operand(
+    actual: &serde_json::Value,
+    threshold: &serde_json::Value,
+) -> serde_json::Value {
+    let Some(want) = threshold.as_str() else {
+        return actual.clone();
+    };
+    let qualified = want.contains(':');
+    match actual {
+        serde_json::Value::Object(obj) => {
+            let (Some(id), Some(table)) = (
+                obj.get("id").and_then(|v| v.as_str()),
+                obj.get("table").and_then(|v| v.as_str()),
+            ) else {
+                return actual.clone();
+            };
+            if qualified {
+                serde_json::Value::String(format!("{table}:{id}"))
+            } else {
+                serde_json::Value::String(id.to_string())
+            }
+        }
+        serde_json::Value::String(s) if !qualified && s.contains(':') => {
+            serde_json::Value::String(crate::row_json::thing_to_id_only(s.clone()))
+        }
+        _ => actual.clone(),
     }
 }
 

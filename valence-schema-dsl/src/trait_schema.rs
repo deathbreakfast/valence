@@ -5,6 +5,7 @@
 //! - **`fields`** — same field attribute grammar as [`crate::FieldsConfig`]
 //! - **`connections`** — full connection attrs (codegen merges them; macros emit names only)
 //! - **`policies`** — same shape as schema-level `policies:`
+//! - **`indexes`** — same shape as schema-level `indexes:`; implementors inherit them
 
 use syn::punctuated::Punctuated;
 use syn::{
@@ -14,8 +15,9 @@ use syn::{
 };
 
 use crate::parse::{
-    parse_connections, parse_fields_public, parse_policies_config, ConnectionsConfig, FieldsConfig,
-    ParsedConnection, ParsedField, ParsedPolicies, PoliciesConfig, RepositoryConfig,
+    lower_indexes, parse_connections, parse_fields_public, parse_policies_config,
+    ConnectionsConfig, FieldsConfig, IndexesConfig, ParsedConnection, ParsedField, ParsedIndex,
+    ParsedPolicies, PoliciesConfig, RepositoryConfig,
 };
 
 /// Lowered trait DSL consumed by macros and codegen.
@@ -29,6 +31,8 @@ pub struct ParsedTraitSchema {
     pub connections: Vec<ParsedConnection>,
     /// Entity-level privacy policies declared by this trait.
     pub policies: Option<ParsedPolicies>,
+    /// Table indexes every implementor inherits (codegen merge).
+    pub indexes: Vec<ParsedIndex>,
 }
 
 impl ParsedTraitSchema {
@@ -64,6 +68,7 @@ pub enum TraitSchemaItem {
     Connections(ConnectionsConfig),
     Policies(PoliciesConfig),
     Repository(RepositoryConfig),
+    Indexes(IndexesConfig),
 }
 
 impl Parse for TraitSchemaItem {
@@ -76,10 +81,11 @@ impl Parse for TraitSchemaItem {
             "connections" => Ok(TraitSchemaItem::Connections(input.parse()?)),
             "policies" => Ok(TraitSchemaItem::Policies(input.parse()?)),
             "repository" => Ok(TraitSchemaItem::Repository(input.parse()?)),
+            "indexes" => Ok(TraitSchemaItem::Indexes(input.parse()?)),
             _ => Err(syn::Error::new(
                 key.span(),
                 format!(
-                    "Unknown trait schema key: {key} (expected `fields`, `connections`, `policies`, or `repository`)"
+                    "Unknown trait schema key: {key} (expected `fields`, `connections`, `policies`, `indexes`, or `repository`)"
                 ),
             )),
         }
@@ -93,6 +99,7 @@ impl TraitSchemaSpec {
         let mut connections = Vec::new();
         let mut policies = None;
         let mut repository = None;
+        let mut indexes_cfg: Option<&IndexesConfig> = None;
 
         for item in &self.items {
             match item {
@@ -114,6 +121,15 @@ impl TraitSchemaSpec {
                     }
                     repository = Some(r.value.value());
                 }
+                TraitSchemaItem::Indexes(cfg) => {
+                    if indexes_cfg.is_some() {
+                        return Err(syn::Error::new(
+                            self.name.span(),
+                            "duplicate `indexes:` in valence_trait_schema!",
+                        ));
+                    }
+                    indexes_cfg = Some(cfg);
+                }
             }
         }
 
@@ -130,12 +146,21 @@ impl TraitSchemaSpec {
             ));
         }
 
+        let indexes = match indexes_cfg {
+            Some(cfg) => {
+                let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                lower_indexes(cfg, Some(names.as_slice()))?
+            }
+            None => Vec::new(),
+        };
+
         Ok(ParsedTraitSchema {
             name: self.name.to_string(),
             repository,
             fields,
             connections,
             policies,
+            indexes,
         })
     }
 }
@@ -265,5 +290,51 @@ mod tests {
         assert_eq!(parsed.fields.len(), 1);
         assert_eq!(parsed.connection_names(), vec!["owner"]);
         assert!(parsed.policies.is_some());
+    }
+
+    #[test]
+    fn trait_indexes_parse_and_check_trait_fields() {
+        let input = r#"
+            File {
+                repository: "https://github.com/unified-field-dev/valence",
+                fields: [
+                    file_name: { r#type: FieldType::String, required: true },
+                    uploaded_at: { r#type: FieldType::DateTime, required: true },
+                ],
+                indexes: [
+                    recent: { columns: [uploaded_at desc, id desc] },
+                    name_ci: { columns: [lower(file_name)] },
+                    name_trgm: { columns: [file_name], method: trigram },
+                ],
+            }
+        "#;
+        let parsed = syn::parse_str::<TraitSchemaSpec>(input)
+            .expect("parse")
+            .to_parsed()
+            .expect("to_parsed");
+        assert_eq!(parsed.indexes.len(), 3);
+        assert_eq!(parsed.indexes[0].parts.len(), 2);
+        assert!(parsed.indexes[0].parts[0].desc);
+        assert_eq!(
+            parsed.indexes[1].parts[0].function.as_deref(),
+            Some("lower")
+        );
+        assert!(parsed.indexes[2].trigram);
+
+        let bad = r#"
+            File {
+                repository: "https://github.com/unified-field-dev/valence",
+                fields: [ file_name: { r#type: FieldType::String, required: true } ],
+                indexes: [ by_size: { columns: [size_bytes] } ],
+            }
+        "#;
+        let err = syn::parse_str::<TraitSchemaSpec>(bad)
+            .expect("parse")
+            .to_parsed()
+            .expect_err("unknown field");
+        assert!(
+            err.to_string().contains("unknown field `size_bytes`"),
+            "{err}"
+        );
     }
 }

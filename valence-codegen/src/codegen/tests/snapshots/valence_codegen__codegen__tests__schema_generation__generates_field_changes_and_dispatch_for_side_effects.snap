@@ -1313,6 +1313,20 @@ impl<'a> ScoreTrackerQuery<'a> {
         self.inner = self.inner.where_id_in(ids);
         self
     }
+    /// Count every readable row matching the query.
+    pub async fn count(self, purpose: valence::DataUsePurpose) -> valence::Result<u64> {
+        let groups = self.inner.count_values(None, self.valence, purpose).await?;
+        Ok(groups.first().map_or(0, |g| g.rows))
+    }
+    /// Count every readable row matching the query, one group per value of
+    /// `group_field`.
+    pub async fn count_by(
+        self,
+        group_field: &str,
+        purpose: valence::DataUsePurpose,
+    ) -> valence::Result<Vec<valence::CountGroup>> {
+        self.inner.count_values(Some(group_field), self.valence, purpose).await
+    }
     pub fn where_id(mut self, predicate: valence::StringPredicate) -> Self {
         self.inner = self.inner.where_string("id".to_string(), predicate);
         self
@@ -1355,12 +1369,51 @@ impl<'a> ScoreTrackerQuery<'a> {
         self.inner = self.inner.order_by("id".to_string(), direction);
         self
     }
+    /// Keyset cursor: rows after the one with this `value` and `last_id` in
+    /// `direction`. Order by this field, then by id, in the same direction.
+    pub fn after_id(
+        mut self,
+        value: String,
+        last_id: valence::RecordId,
+        direction: valence::SortDirection,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .after("id", valence::KeysetValue::String(value), last_id, direction);
+        self
+    }
     pub fn order_by_user(mut self, direction: valence::SortDirection) -> Self {
         self.inner = self.inner.order_by("user".to_string(), direction);
         self
     }
+    /// Keyset cursor: rows after the one with this `value` and `last_id` in
+    /// `direction`. Order by this field, then by id, in the same direction.
+    pub fn after_user(
+        mut self,
+        value: valence::RecordId,
+        last_id: valence::RecordId,
+        direction: valence::SortDirection,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .after("user", valence::KeysetValue::Record(value), last_id, direction);
+        self
+    }
     pub fn order_by_value(mut self, direction: valence::SortDirection) -> Self {
         self.inner = self.inner.order_by("value".to_string(), direction);
+        self
+    }
+    /// Keyset cursor: rows after the one with this `value` and `last_id` in
+    /// `direction`. Order by this field, then by id, in the same direction.
+    pub fn after_value(
+        mut self,
+        value: i64,
+        last_id: valence::RecordId,
+        direction: valence::SortDirection,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .after("value", valence::KeysetValue::Int(value), last_id, direction);
         self
     }
     pub async fn distinct_id(
@@ -1535,6 +1588,7 @@ impl ScoreTrackerSchema {
                     composite_key: Vec::new(),
                     traits: Vec::new(),
                     retired_fields: Vec::new(),
+                    indexes: vec![],
                     ttl: None,
                     partition_export: None,
                     ownership: None,

@@ -325,6 +325,7 @@ mod tests {
             composite_key: vec![],
             traits: vec![],
             retired_fields: Vec::new(),
+            indexes: Vec::new(),
             ttl: None,
             partition_export: None,
             ownership: None,

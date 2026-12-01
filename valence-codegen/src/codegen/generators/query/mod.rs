@@ -26,6 +26,32 @@ pub fn generate_query_builder(
     let (where_methods, order_by_methods, distinct_methods) = collect_field_query_methods(schema);
     let (connection_methods, hop_methods) = collect_connection_hop_methods(schema);
     let composite_key_where_method = generate_composite_key_where(schema)?;
+    // A declared `id` or `any` field already owns `where_id` / `where_any`.
+    let id_any_methods = if schema
+        .fields
+        .iter()
+        .any(|f| f.name == "id" || f.name == "any")
+    {
+        quote! {}
+    } else {
+        quote! {
+            /// Filter on the primary key. Ordering predicates compare the bare id.
+            pub fn where_id(mut self, predicate: valence::StringPredicate) -> Self {
+                self.inner = self.inner.where_string("id".to_string(), predicate);
+                self
+            }
+
+            /// Keep rows matching every filter of at least one of `groups`, AND-ed with this
+            /// query's other filters. Each group is a query from the model's `query` that
+            /// holds field filters only. No groups matches no rows.
+            pub fn where_any(mut self, groups: Vec<Self>) -> Self {
+                self.inner = self
+                    .inner
+                    .where_any(groups.into_iter().map(|g| g.inner.where_clauses).collect());
+                self
+            }
+        }
+    };
 
     Ok(quote! {
         impl #struct_name {
@@ -68,6 +94,26 @@ pub fn generate_query_builder(
             pub fn where_id_in(mut self, ids: Vec<valence::RecordId>) -> Self {
                 self.inner = self.inner.where_id_in(ids);
                 self
+            }
+
+            #id_any_methods
+
+            /// Count every readable row matching the query.
+            pub async fn count(self, purpose: valence::DataUsePurpose) -> valence::Result<u64> {
+                let groups = self.inner.count_values(None, self.valence, purpose).await?;
+                Ok(groups.first().map_or(0, |g| g.rows))
+            }
+
+            /// Count every readable row matching the query, one group per value of
+            /// `group_field`.
+            pub async fn count_by(
+                self,
+                group_field: &str,
+                purpose: valence::DataUsePurpose,
+            ) -> valence::Result<Vec<valence::CountGroup>> {
+                self.inner
+                    .count_values(Some(group_field), self.valence, purpose)
+                    .await
             }
 
             #(#where_methods)*

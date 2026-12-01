@@ -26,6 +26,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pg_trgm` GIN index, created only when the extension is installed and skipped on SQLite. They
   land in the new `Schema::indexes` (`SchemaIndex`). **Breaking for hand-built metadata:** code
   that builds a `Schema` literal now needs `indexes: Vec::new()`.
+- `QueryCore::sum_values` and `QueryCore::count_values` run as one `SELECT … GROUP BY` on
+  SQLite and Postgres when the table's Read policy can be stated in SQL, instead of loading
+  every row in 1,000-row windows. Pushdown applies when every Read rule (the schema's and its
+  traits') has a row filter, the read doesn't defer to an edge, the summed and grouped fields
+  have no field read policy, and the query has no connection or hop filters. Rows pending
+  deletion are summed by id and subtracted. In every other case, and on every other backend,
+  rows still load and get checked one by one. Both paths return the same groups in the same
+  order.
+- `PolicyEvaluator::read_row_filter(actor)` restates a rule as a `RowFilter` (`True`,
+  `False`, `OwnedBy { field, user_id }`, `Not`, `And`, `Or`). It returns `None` by default.
+  `PrivacyRule` returns a filter for the built-in `PUBLIC_READ`, `AUTHENTICATED`,
+  `SYSTEM_ONLY`, `BLOCK_ALL`, `OWNER_BY_USER_FIELD` and `OWNER_BY_ID` rules.
+  `PrivacyEvaluator::entity_read_row_filter(schema, actor)` composes a whole Read policy.
+  `PrivacyRule` keeps its fields, so hand-written rules still compile; they just keep
+  loading rows.
+- `OwnershipService::pending_deletion_bare_ids_for_model` lists every pending-deletion id of
+  a model in one ownership-table query.
 - `personal: true` field attribute in `valence_schema!` and `valence_trait_schema!` marks a field as
   personal data. It lands in `SchemaField::personal`, and `Schema::personal_fields()` lists those
   fields so the Data uses pages can show them. The legacy `gdpr_compliant` key still parses and

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 use super::PrivacyEvaluator;
 use crate::privacy::types::{PrivacyOperation, PrivacyPolicy, PrivacyRule};
+use crate::privacy::RowFilter;
 
 /// Policy name reported when no allow rule matched.
 const DEFAULT_DENY: &str = "default_deny";
@@ -459,6 +460,59 @@ impl PrivacyEvaluator {
         v: &Valence,
     ) -> Result<()> {
         Self::check_entity_access(schema, PrivacyOperation::Read, raw_data, v).await
+    }
+
+    /// The schema's entity Read policy (its own rules and its traits') restated for
+    /// `viewer` as one [`RowFilter`], or `None` when it can't be.
+    ///
+    /// The buckets compose the way [`Self::check_entity_read`] runs them:
+    /// `NOT always_block AND (always_allow OR (NOT block AND allow))`. With no rules at all
+    /// only [`crate::actor::Actor::System`] reads. `None` when any rule has no row filter
+    /// (see [`crate::PolicyEvaluator::read_row_filter`]) or the read defers to an edge.
+    #[must_use]
+    pub fn entity_read_row_filter(
+        schema: &SchemaMetadata,
+        viewer: &crate::actor::Actor,
+    ) -> Option<RowFilter> {
+        if crate::privacy::privacy_bypass_active() {
+            return Some(RowFilter::True);
+        }
+        if Self::resolve_defer_to_edge(schema, PrivacyOperation::Read).is_some() {
+            return None;
+        }
+        let mut always_block = Vec::new();
+        let mut always_allow = Vec::new();
+        let mut block = Vec::new();
+        let mut allow = Vec::new();
+        Self::append_schema_rules_for_op(
+            schema.schema.policies.as_ref(),
+            PrivacyOperation::Read,
+            &mut always_block,
+            &mut always_allow,
+            &mut block,
+            &mut allow,
+        );
+        Self::append_trait_rules_for_op(
+            PrivacyOperation::Read,
+            &schema.schema.traits,
+            &mut always_block,
+            &mut always_allow,
+            &mut block,
+            &mut allow,
+        );
+        let filters = |rules: &[&crate::schema_api::SchemaPolicyRule]| -> Option<Vec<RowFilter>> {
+            rules
+                .iter()
+                .map(|rule| rule.evaluator?.read_row_filter(viewer))
+                .collect()
+        };
+        Some(RowFilter::from_read_buckets(
+            filters(&always_block)?,
+            filters(&always_allow)?,
+            filters(&block)?,
+            filters(&allow)?,
+            viewer,
+        ))
     }
 
     fn append_schema_rules_for_op<'a>(

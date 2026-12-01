@@ -17,6 +17,10 @@ pub const MAX_QUERY_OFFSET: u32 = 1_000_000;
 /// privacy hides rows inside the window.
 pub const MAX_QUERY_HIDDEN_SCAN: u32 = 10_000;
 
+#[cfg(feature = "compiler-sql")]
+mod aggregate_pushdown;
+#[cfg(feature = "compiler-sql")]
+mod aggregate_sql;
 #[cfg(any(
     feature = "compiler-surreal",
     feature = "compiler-sql",
@@ -47,7 +51,9 @@ pub use predicates::{
     RecordPredicate, SortDirection, StringPredicate,
 };
 pub use sql_row_filter::{apply_equality_where, apply_order_limit_offset};
-pub use types::{CountGroup, HopSource, HopType, QueryCore, QueryStats, SumGroup, WhereClause};
+pub use types::{
+    AggregatePath, CountGroup, HopSource, HopType, QueryCore, QueryStats, SumGroup, WhereClause,
+};
 
 #[cfg(test)]
 mod clamp_tests {

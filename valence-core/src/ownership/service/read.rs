@@ -78,6 +78,46 @@ impl OwnershipService {
         Ok(Some(pending))
     }
 
+    /// Bare ids of every `valence_model` row whose ownership status is `pending_deletion`.
+    ///
+    /// One query on the ownership table. `None` when the ownership backend's engine has no
+    /// compiled form for it; callers then check rows one by one with
+    /// [`Self::pending_deletion_bare_ids_subset`].
+    /// # Errors
+    ///
+    /// Returns an error when the ownership backend can't be resolved or the query fails.
+    pub async fn pending_deletion_bare_ids_for_model(
+        valence_model: &str,
+        v: &Valence,
+    ) -> Result<Option<HashSet<String>>> {
+        if skip_ownership_for_table(valence_model) {
+            return Ok(Some(HashSet::new()));
+        }
+        let sys = system_valence(v);
+        let backend = Self::ownership_backend(valence_model, &sys)?;
+        super::ensure_lookup_index_once(&backend).await;
+        let Some(compiled) = crate::compiled_query_factory::pending_deletion_record_ids_for_model(
+            backend.engine_id(),
+            valence_model,
+        )?
+        else {
+            return Ok(None);
+        };
+        let rows = backend
+            .execute_compiled_query(&compiled)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+        Ok(Some(
+            rows.into_iter()
+                .filter_map(|row| {
+                    row.as_str()
+                        .or_else(|| row.get("record_id").and_then(Value::as_str))
+                        .map(normalize_pending_deletion_query_value)
+                })
+                .collect(),
+        ))
+    }
+
     /// Load ownership JSON for a row, if present.
     /// # Errors
     ///

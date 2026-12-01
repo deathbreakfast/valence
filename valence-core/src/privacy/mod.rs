@@ -24,10 +24,12 @@
 //! ```
 mod bypass;
 mod policy_evaluator;
+mod row_filter;
 mod types;
 
 pub use bypass::{privacy_bypass_active, PRIVACY_BYPASS_ENV, PRIVACY_BYPASS_FORCE_ON_ENV};
 pub use policy_evaluator::PolicyEvaluator;
+pub use row_filter::RowFilter;
 pub use types::{PrivacyOperation, PrivacyPolicies, PrivacyPolicy, PrivacyRule};
 
 mod evaluator;

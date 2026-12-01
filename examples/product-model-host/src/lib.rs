@@ -176,6 +176,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn generated_count_counts_readable_rows_happy() {
+        use std::sync::Arc;
+
+        use valence::DatabaseBackend;
+
+        use super::OwnedNote;
+
+        // Five rows; alice owns three of them.
+        let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
+        for (id, owner) in [
+            ("n1", "alice"),
+            ("n2", "bob"),
+            ("n3", "alice"),
+            ("n4", "alice"),
+            ("n5", "bob"),
+        ] {
+            backend
+                .create_record(
+                    "owned_note",
+                    serde_json::json!({"id": {"table": "owned_note", "id": id}, "user": owner}),
+                )
+                .await
+                .unwrap();
+        }
+        let valence = Valence::builder()
+            .add_backend("default", backend)
+            .with_actor(Actor::User {
+                user_id: "alice".into(),
+            })
+            .build()
+            .expect("build");
+
+        let count = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite counts sample notes, we **query them by owner** so the count test can check that bob's notes are left out. Developers running that example suite use this result."))
+            .count(valence::use_!(r"When the **product-model-host** suite counts sample notes, we **count the notes alice can read** so the test can compare it with the seeded rows. Developers running that example suite use this result."))
+            .await
+            .expect("count");
+        assert_eq!(count, 3);
+        let by_user = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite counts sample notes, we **query them by owner** so the count test can check that bob's notes are left out. Developers running that example suite use this result."))
+            .count_by("user", valence::use_!(r"When the **product-model-host** suite counts sample notes, we **count the notes alice can read per owner** so the test can check that only alice's group comes back. Developers running that example suite use this result."))
+            .await
+            .expect("count_by");
+        assert_eq!(by_user.len(), 1);
+        assert_eq!(by_user[0].key.as_deref(), Some("alice"));
+        assert_eq!(by_user[0].rows, 3);
+    }
+
+    #[tokio::test]
     async fn generated_where_id_in_loads_listed_rows_and_applies_read_privacy() {
         use valence::DatabaseBackend;
 

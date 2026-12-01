@@ -479,6 +479,43 @@ pub fn pending_deletion_record_ids(
     Ok(Some(CompiledQuery::new(q, params)))
 }
 
+/// Every ownership `record_id` of `valence_model` whose status is `pending_deletion`.
+///
+/// Returns `None` for engines without a compiler here.
+///
+/// # Errors
+///
+/// Returns an error when the engine's compiler feature is disabled.
+pub fn pending_deletion_record_ids_for_model(
+    engine_id: &str,
+    valence_model: &str,
+) -> Result<Option<CompiledQuery>> {
+    if !is_surreal(engine_id) && !is_sql_family(engine_id) {
+        return Ok(None);
+    }
+    require_compiler(engine_id, "pending_deletion_record_ids_for_model")?;
+    let q = if is_surreal(engine_id) {
+        "SELECT VALUE record_id FROM valence_data_ownership \
+         WHERE valence_model = $model AND status = $status"
+    } else {
+        "SELECT record_id FROM valence_data_ownership \
+         WHERE valence_model = $model AND status = $status"
+    };
+    Ok(Some(CompiledQuery::new(
+        q.to_string(),
+        vec![
+            (
+                "model".to_string(),
+                Value::String(valence_model.to_string()),
+            ),
+            (
+                "status".to_string(),
+                Value::String("pending_deletion".to_string()),
+            ),
+        ],
+    )))
+}
+
 const ACTIVE_DELETION_STATUSES: &[&str] = &["queued", "scanning", "processing"];
 
 /// Count in-flight deletion runs for a requester JSON string.

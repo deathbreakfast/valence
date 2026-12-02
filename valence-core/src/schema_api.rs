@@ -511,7 +511,10 @@ mod constructor_tests {
     #[test]
     fn new_leaves_every_flag_at_its_default() {
         let f = SchemaField::new("email", "string");
-        assert_eq!((f.name.as_str(), f.field_type.as_str()), ("email", "string"));
+        assert_eq!(
+            (f.name.as_str(), f.field_type.as_str()),
+            ("email", "string")
+        );
         assert!(!(f.primary || f.nullable || f.indexed || f.unique || f.encrypted || f.personal));
         assert!(f.default.is_none() && f.fk.is_none() && f.policies.is_none());
         assert!(f.validations.is_empty() && f.enum_variants.is_empty());

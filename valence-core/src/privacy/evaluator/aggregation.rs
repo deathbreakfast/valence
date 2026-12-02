@@ -252,7 +252,12 @@ impl PrivacyEvaluator {
         v: &Valence,
     ) -> Result<()> {
         let mut ctx = super::defer_to_edge::DeferCtx::default();
-        Self::check_entity_access_with_ctx(schema, op, raw_data, v, &mut ctx).await
+        // Boxed: a policy evaluator can query from inside this check, which runs this check
+        // again; inline, the evaluation future grew every level's poll frame in debug builds.
+        Box::pin(Self::check_entity_access_with_ctx(
+            schema, op, raw_data, v, &mut ctx,
+        ))
+        .await
     }
 
     pub(super) async fn check_entity_access_with_ctx(

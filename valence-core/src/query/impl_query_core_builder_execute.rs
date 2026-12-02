@@ -38,7 +38,9 @@ impl QueryCore {
         T: DeserializeOwned + Serialize,
     {
         let _ = purpose;
-        let (rows, _) = self.execute_inner(valence).await?;
+        // Boxed: privacy evaluators run nested queries from inside a query, and in debug
+        // builds an inline `execute_inner` future made this poll frame ~31 KiB per level.
+        let (rows, _) = Box::pin(self.execute_inner(valence)).await?;
         Ok(rows)
     }
 
@@ -102,7 +104,8 @@ impl QueryCore {
         T: DeserializeOwned + Serialize,
     {
         let _ = purpose;
-        self.execute_inner(valence).await
+        // Boxed for the same nested-query stack depth reason as `execute`.
+        Box::pin(self.execute_inner(valence)).await
     }
 
     /// Shared body of `execute` and `execute_with_stats`: rows plus scan stats.
@@ -138,7 +141,7 @@ impl QueryCore {
                 let mut branch = branch_core.clone();
                 branch.table = tbl;
                 let (rows, branch_stats): (Vec<T>, super::QueryStats) =
-                    Self::execute_on_table(branch, valence).await?;
+                    Box::pin(Self::execute_on_table(branch, valence)).await?;
                 fetched += branch_stats.fetched;
                 for row in rows {
                     merged_json.push(
@@ -171,7 +174,7 @@ impl QueryCore {
             ));
         }
 
-        Self::execute_on_table(self, valence).await
+        Box::pin(Self::execute_on_table(self, valence)).await
     }
 
     #[allow(clippy::cast_possible_wrap, reason = "telemetry accepts signed row counts while collection lengths are usize")]
@@ -275,7 +278,7 @@ impl QueryCore {
                 }
             }
 
-            let visible = self.filter_window(typed, valence, &mut dropped).await?;
+            let visible = Box::pin(self.filter_window(typed, valence, &mut dropped)).await?;
             if !paged {
                 results = visible.into_iter().map(|(_, row)| row).collect();
                 break;
@@ -352,20 +355,21 @@ impl QueryCore {
     where
         T: DeserializeOwned + Serialize,
     {
+        // Each stage is boxed so this poll frame stays small under nested queries.
         let n = rows.len();
-        let rows = self.post_filter_connection_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_connection_privacy(rows, valence)).await?;
         dropped.connection += n - rows.len();
         let n = rows.len();
-        let rows = self.post_filter_hop_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_hop_privacy(rows, valence)).await?;
         dropped.hop += n - rows.len();
         // `Model::get` hides rows queued for deletion; lists and trait queries match it. This runs
         // before entity privacy, which drops undeclared fields such as `id` from the row.
         let n = rows.len();
-        let rows = self.post_filter_pending_deletion(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_pending_deletion(rows, valence)).await?;
         dropped.pending += n - rows.len();
         // Entity-level read privacy for every list/query row (HasMany / Model::query inherit this).
         let n = rows.len();
-        let rows = self.post_filter_entity_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_entity_privacy(rows, valence)).await?;
         dropped.entity += n - rows.len();
         Ok(rows)
     }

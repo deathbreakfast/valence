@@ -35,22 +35,15 @@ const ROWS: i64 = 2_500;
 const STATUSES: [&str; 3] = ["available", "pending_virus_scan", "quarantined"];
 
 fn field(name: &str, field_type: &str) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: field_type.to_string(),
-        primary: name == "id",
-        nullable: name != "id",
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
+    {
+        let mut f = SchemaField::new(name, field_type);
+        f.primary = name == "id";
+        f.nullable = name != "id";
+        f.indexed = false;
+        f.unique = false;
+        f.encrypted = false;
+        f.personal = false;
+        f
     }
 }
 

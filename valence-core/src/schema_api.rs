@@ -62,7 +62,12 @@ pub struct ForeignKeyRef {
 }
 
 /// Expanded metadata for one field declared in `fields: [...]`.
+///
+/// The struct is `#[non_exhaustive]`, so a new metadata flag is not a breaking
+/// change. Build one with [`SchemaField::new`] and the chainable setters, which
+/// leave every flag you don't set at its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SchemaField {
     pub name: String,
     pub field_type: String,
@@ -94,6 +99,119 @@ pub struct SchemaField {
 }
 
 impl SchemaField {
+    /// A field with every flag off and no default, key, policy or validation.
+    #[must_use]
+    pub fn new(name: impl Into<String>, field_type: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            field_type: field_type.into(),
+            primary: false,
+            nullable: false,
+            indexed: false,
+            unique: false,
+            default: None,
+            fk: None,
+            validations: Vec::new(),
+            policies: None,
+            encrypted: false,
+            personal: false,
+            enum_variants: Vec::new(),
+            enum_type: None,
+            model_path: None,
+        }
+    }
+
+    /// Marks the field as the primary key.
+    #[must_use]
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// Marks the field as nullable.
+    #[must_use]
+    pub fn nullable(mut self) -> Self {
+        self.nullable = true;
+        self
+    }
+
+    /// Marks the field as indexed.
+    #[must_use]
+    pub fn indexed(mut self) -> Self {
+        self.indexed = true;
+        self
+    }
+
+    /// Marks the field as unique.
+    #[must_use]
+    pub fn unique(mut self) -> Self {
+        self.unique = true;
+        self
+    }
+
+    /// Marks the field as encrypted at rest.
+    #[must_use]
+    pub fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
+    }
+
+    /// Marks the field as holding personal data about a person.
+    #[must_use]
+    pub fn personal(mut self) -> Self {
+        self.personal = true;
+        self
+    }
+
+    /// Sets the default value expression.
+    #[must_use]
+    pub fn default_value(mut self, default: impl Into<String>) -> Self {
+        self.default = Some(default.into());
+        self
+    }
+
+    /// Sets the foreign-key reference.
+    #[must_use]
+    pub fn fk(mut self, fk: ForeignKeyRef) -> Self {
+        self.fk = Some(fk);
+        self
+    }
+
+    /// Sets the validation rule names.
+    #[must_use]
+    pub fn validations(mut self, validations: Vec<String>) -> Self {
+        self.validations = validations;
+        self
+    }
+
+    /// Sets the field-level policies.
+    #[must_use]
+    pub fn policies(mut self, policies: SchemaPolicies) -> Self {
+        self.policies = Some(policies);
+        self
+    }
+
+    /// Sets the enum variant names.
+    #[must_use]
+    pub fn enum_variants(mut self, variants: Vec<String>) -> Self {
+        self.enum_variants = variants;
+        self
+    }
+
+    /// Sets the enum type name.
+    #[must_use]
+    pub fn enum_type(mut self, enum_type: impl Into<String>) -> Self {
+        self.enum_type = Some(enum_type.into());
+        self
+    }
+
+    /// Sets the explicit model path for connection and query hops.
+    #[must_use]
+    pub fn model_path(mut self, model_path: impl Into<String>) -> Self {
+        self.model_path = Some(model_path.into());
+        self
+    }
+
     /// True when the field has its own `read` policy that can deny a viewer, so
     /// some viewers get the row without it
     /// ([`PrivacyEvaluator::filter_entity_fields`](crate::privacy::PrivacyEvaluator::filter_entity_fields)
@@ -383,5 +501,46 @@ mod personal_tests {
         }))
         .expect("field json");
         assert!(!f.personal);
+    }
+}
+
+#[cfg(test)]
+mod constructor_tests {
+    use super::{ForeignKeyRef, SchemaField};
+
+    #[test]
+    fn new_leaves_every_flag_at_its_default() {
+        let f = SchemaField::new("email", "string");
+        assert_eq!(
+            (f.name.as_str(), f.field_type.as_str()),
+            ("email", "string")
+        );
+        assert!(!(f.primary || f.nullable || f.indexed || f.unique || f.encrypted || f.personal));
+        assert!(f.default.is_none() && f.fk.is_none() && f.policies.is_none());
+        assert!(f.validations.is_empty() && f.enum_variants.is_empty());
+        assert!(f.enum_type.is_none() && f.model_path.is_none());
+    }
+
+    #[test]
+    fn setters_set_only_their_field() {
+        let f = SchemaField::new("owner", "Record(users)")
+            .primary()
+            .nullable()
+            .indexed()
+            .unique()
+            .encrypted()
+            .personal()
+            .default_value("x")
+            .fk(ForeignKeyRef {
+                ref_table: "users".to_string(),
+                field: "id".to_string(),
+            })
+            .validations(vec!["email".to_string()])
+            .model_path("crate::User");
+        assert!(f.primary && f.nullable && f.indexed && f.unique && f.encrypted && f.personal);
+        assert_eq!(f.default.as_deref(), Some("x"));
+        assert_eq!(f.fk.map(|r| r.ref_table), Some("users".to_string()));
+        assert_eq!(f.validations, vec!["email".to_string()]);
+        assert_eq!(f.model_path.as_deref(), Some("crate::User"));
     }
 }

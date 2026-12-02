@@ -28,22 +28,10 @@ fn purpose() -> DataUsePurpose {
 }
 
 fn field(name: &str, primary: bool) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: "string".to_string(),
-        primary,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
+    {
+        let mut f = SchemaField::new(name, "string");
+        f.primary = primary;
+        f
     }
 }
 

@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `SchemaField` is now `#[non_exhaustive]`, so a new metadata flag no
+  longer breaks code that builds one. Replace a struct literal with
+  `SchemaField::new(name, field_type)` and the chainable setters (`.primary()`,
+  `.nullable()`, `.indexed()`, `.unique()`, `.encrypted()`, `.personal()`,
+  `.default_value(..)`, `.fk(..)`, `.policies(..)` and so on). Unset flags default
+  to off. `valence_schema!` output uses the constructor.
 - `OwnershipService::ensure_active_ownership` stamps `created_at` (unix milliseconds) on
   ownership rows. Rows written before this change have no `created_at` and sort last in
   `list_owner_record_ids` until they are rewritten. A re-save stamps a new `created_at`.

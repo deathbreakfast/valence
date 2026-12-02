@@ -1439,23 +1439,23 @@ impl TestNotificationSchema {
                     },
                     policies: None,
                     fields: vec![
-                        valence::SchemaField { name : "id".to_string(), field_type :
-                        "string".to_string(), primary : true, nullable : false, indexed :
-                        false, unique : false, default : None, fk : None, validations :
-                        Vec::new(), policies : None, encrypted : false, personal : false,
-                        enum_variants : Vec::new(), enum_type : None, model_path : None,
-                        }, valence::SchemaField { name : "message".to_string(),
-                        field_type : "string".to_string(), primary : false, nullable :
-                        false, indexed : false, unique : false, default : None, fk :
-                        None, validations : Vec::new(), policies : None, encrypted :
-                        false, personal : false, enum_variants : Vec::new(), enum_type :
-                        None, model_path : None, }, valence::SchemaField { name :
-                        "read_at".to_string(), field_type : "timestamptz".to_string(),
-                        primary : false, nullable : true, indexed : false, unique :
-                        false, default : None, fk : None, validations : Vec::new(),
-                        policies : None, encrypted : false, personal : false,
-                        enum_variants : Vec::new(), enum_type : None, model_path : None,
-                        }
+                        { let mut field = valence::SchemaField::new("id", "string");
+                        field.primary = true; field.nullable = false; field.indexed =
+                        false; field.unique = false; field.default = None; field.fk =
+                        None; field.validations = Vec::new(); field.policies = None;
+                        field.encrypted = false; field.personal = false; field.model_path
+                        = None; field }, { let mut field =
+                        valence::SchemaField::new("message", "string"); field.primary =
+                        false; field.nullable = false; field.indexed = false; field
+                        .unique = false; field.default = None; field.fk = None; field
+                        .validations = Vec::new(); field.policies = None; field.encrypted
+                        = false; field.personal = false; field.model_path = None; field
+                        }, { let mut field = valence::SchemaField::new("read_at",
+                        "timestamptz"); field.primary = false; field.nullable = true;
+                        field.indexed = false; field.unique = false; field.default =
+                        None; field.fk = None; field.validations = Vec::new(); field
+                        .policies = None; field.encrypted = false; field.personal =
+                        false; field.model_path = None; field }
                     ],
                     edges: vec![],
                     connections: vec![],

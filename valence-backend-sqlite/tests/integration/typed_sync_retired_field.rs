@@ -61,22 +61,11 @@ fn layout_v2(table: &str, retired: &[&str]) -> StorageLayout {
 }
 
 fn schema_field(name: &str, primary: bool) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: "string".to_string(),
-        primary,
-        nullable: !primary,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
+    {
+        let mut f = SchemaField::new(name, "string");
+        f.primary = primary;
+        f.nullable = !primary;
+        f
     }
 }
 

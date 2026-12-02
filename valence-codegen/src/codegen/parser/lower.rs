@@ -196,25 +196,23 @@ fn lower_fields(fields: &[ParsedField]) -> (Vec<SchemaField>, Vec<SchemaEdge>) {
             });
         }
 
-        out_fields.push(SchemaField {
-            name: field.name.clone(),
-            field_type: field.field_type.clone(),
-            primary: field.primary_key,
-            nullable: !field.required,
-            indexed: field.indexed,
-            unique: field.unique,
-            default: field.default.clone(),
-            fk,
-            validations: field.validations.clone(),
-            // Names only (evaluators are emitted from the AST); generators use it to
-            // tell which fields a viewer may not be able to read.
-            policies: field.policies.as_ref().map(lower_policies_names_only),
-            encrypted: field.encrypted,
-            personal: field.personal,
-            enum_variants,
-            enum_type,
-            model_path: field.model_path.clone(),
-        });
+        let mut out_field = SchemaField::new(field.name.clone(), field.field_type.clone());
+        out_field.primary = field.primary_key;
+        out_field.nullable = !field.required;
+        out_field.indexed = field.indexed;
+        out_field.unique = field.unique;
+        out_field.default = field.default.clone();
+        out_field.fk = fk;
+        out_field.validations = field.validations.clone();
+        // Names only (evaluators are emitted from the AST); generators use it to
+        // tell which fields a viewer may not be able to read.
+        out_field.policies = field.policies.as_ref().map(lower_policies_names_only);
+        out_field.encrypted = field.encrypted;
+        out_field.personal = field.personal;
+        out_field.enum_variants = enum_variants;
+        out_field.enum_type = enum_type;
+        out_field.model_path = field.model_path.clone();
+        out_fields.push(out_field);
     }
 
     (out_fields, edges)

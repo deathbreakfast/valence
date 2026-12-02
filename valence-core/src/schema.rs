@@ -240,23 +240,7 @@ mod tests {
                 write: "service".to_string(),
             },
             policies: None,
-            fields: vec![SchemaField {
-                name: "id".to_string(),
-                field_type: "string".to_string(),
-                primary: true,
-                nullable: false,
-                indexed: false,
-                unique: false,
-                default: None,
-                fk: None,
-                validations: Vec::new(),
-                policies: None,
-                encrypted: false,
-                personal: false,
-                enum_variants: Vec::new(),
-                enum_type: None,
-                model_path: None,
-            }],
+            fields: vec![SchemaField::new("id", "string").primary()],
             edges: Vec::new(),
             connections: Vec::new(),
             side_effects: Vec::new(),
@@ -284,10 +268,11 @@ mod tests {
         let base = build_schema("people");
         let mut schema = base.clone();
         let template = schema.fields[0].clone();
-        let field = |name: &str, personal: bool| SchemaField {
-            name: name.to_string(),
-            personal,
-            ..template.clone()
+        let field = |name: &str, personal: bool| {
+            let mut field = template.clone();
+            field.name = name.to_string();
+            field.personal = personal;
+            field
         };
         schema.fields = vec![
             field("email", true),
@@ -330,23 +315,7 @@ mod tests {
                 write: "service".to_string(),
             },
             policies: None,
-            fields: vec![SchemaField {
-                name: "id".to_string(),
-                field_type: "string".to_string(),
-                primary: true,
-                nullable: false,
-                indexed: false,
-                unique: false,
-                default: None,
-                fk: None,
-                validations: Vec::new(),
-                policies: None,
-                encrypted: false,
-                personal: false,
-                enum_variants: Vec::new(),
-                enum_type: None,
-                model_path: None,
-            }],
+            fields: vec![SchemaField::new("id", "string").primary()],
             edges: Vec::new(),
             connections: vec![SchemaConnection {
                 name: "peers".to_string(),

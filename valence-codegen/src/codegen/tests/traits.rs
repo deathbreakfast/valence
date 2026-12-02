@@ -403,11 +403,11 @@ valence_schema! {
 
     let compact: String = generated.split_whitespace().collect();
     let name_row = compact
-        .split("valence::SchemaField{")
-        .find(|row| row.starts_with(r#"name:"name""#))
+        .split("valence::SchemaField::new(")
+        .find(|row| row.starts_with(r#""name","#))
         .expect("SchemaField row for the trait's `name`");
     assert!(
-        name_row.contains("indexed:true"),
+        name_row.contains("field.indexed=true"),
         "trait `name` should stay indexed"
     );
 }

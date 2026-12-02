@@ -14,33 +14,19 @@ use valence_core::schema_api::{
 use valence_core::{DatabaseEvaluator, PrivacyEvaluator};
 
 fn field(name: &str, system_only_update: bool) -> SchemaField {
-    SchemaField {
-        name: name.into(),
-        field_type: "String".into(),
-        primary: false,
-        nullable: true,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: vec![],
-        policies: system_only_update.then(|| SchemaPolicies {
-            update: Some(SchemaPolicyRules {
-                allow: vec![SchemaPolicyRule {
-                    name: "SYSTEM_ONLY".into(),
-                    description: None,
-                    evaluator: Some(&SYSTEM_ONLY),
-                }],
-                ..SchemaPolicyRules::default()
-            }),
-            ..SchemaPolicies::default()
+    let mut field = SchemaField::new(name, "String").nullable();
+    field.policies = system_only_update.then(|| SchemaPolicies {
+        update: Some(SchemaPolicyRules {
+            allow: vec![SchemaPolicyRule {
+                name: "SYSTEM_ONLY".into(),
+                description: None,
+                evaluator: Some(&SYSTEM_ONLY),
+            }],
+            ..SchemaPolicyRules::default()
         }),
-        encrypted: false,
-        personal: false,
-        enum_variants: vec![],
-        enum_type: None,
-        model_path: None,
-    }
+        ..SchemaPolicies::default()
+    });
+    field
 }
 
 fn schema() -> &'static SchemaMetadata {

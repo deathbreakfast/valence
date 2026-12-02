@@ -63,66 +63,18 @@ fn meta(schema: &'static Schema) -> &'static SchemaMetadata {
 }
 
 fn id_field() -> SchemaField {
-    SchemaField {
-        name: "id".to_string(),
-        field_type: "string".to_string(),
-        primary: true,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("id", "string").primary()
 }
 
 fn user_field() -> SchemaField {
-    SchemaField {
-        name: "user".to_string(),
-        field_type: "string".to_string(),
-        primary: false,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("user", "string")
 }
 
 fn source_field(parent_table: &str) -> SchemaField {
-    SchemaField {
-        name: "source".to_string(),
-        field_type: format!("Record({parent_table})"),
-        primary: false,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: Some(ForeignKeyRef {
-            ref_table: parent_table.to_string(),
-            field: "id".to_string(),
-        }),
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("source", format!("Record({parent_table})")).fk(ForeignKeyRef {
+        ref_table: parent_table.to_string(),
+        field: "id".to_string(),
+    })
 }
 
 fn allow_rule(name: &str, eval: &'static valence_core::privacy::PrivacyRule) -> SchemaPolicyRule {

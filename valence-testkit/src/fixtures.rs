@@ -145,17 +145,9 @@ pub fn system_only_field_schema() -> &'static SchemaMetadata {
                 ..SchemaPolicies::default()
             }),
             fields: vec![
-                SchemaField {
-                    name: "id".to_string(),
-                    field_type: "string".to_string(),
-                    primary: true,
-                    nullable: false,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: Some(SchemaPolicies {
+                SchemaField::new("id", "string")
+                    .primary()
+                    .policies(SchemaPolicies {
                         read: Some(SchemaPolicyRules {
                             allow: vec![SchemaPolicyRule {
                                 name: "PUBLIC_READ".to_string(),
@@ -166,23 +158,9 @@ pub fn system_only_field_schema() -> &'static SchemaMetadata {
                         }),
                         ..SchemaPolicies::default()
                     }),
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
-                SchemaField {
-                    name: "secret".to_string(),
-                    field_type: "string".to_string(),
-                    primary: false,
-                    nullable: true,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: Some(SchemaPolicies {
+                SchemaField::new("secret", "string")
+                    .nullable()
+                    .policies(SchemaPolicies {
                         read: Some(SchemaPolicyRules {
                             allow: vec![SchemaPolicyRule {
                                 name: "SYSTEM_ONLY".to_string(),
@@ -193,12 +171,6 @@ pub fn system_only_field_schema() -> &'static SchemaMetadata {
                         }),
                         ..SchemaPolicies::default()
                     }),
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
             ],
             edges: Vec::new(),
             connections: Vec::new(),
@@ -244,40 +216,8 @@ fn catalog_ttl_probe_schema() -> &'static Schema {
             },
             policies: None,
             fields: vec![
-                SchemaField {
-                    name: "id".to_string(),
-                    field_type: "string".to_string(),
-                    primary: true,
-                    nullable: false,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: None,
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
-                SchemaField {
-                    name: "n".to_string(),
-                    field_type: "integer".to_string(),
-                    primary: false,
-                    nullable: true,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: None,
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
+                SchemaField::new("id", "string").primary(),
+                SchemaField::new("n", "integer").nullable(),
             ],
             edges: Vec::new(),
             connections: Vec::new(),
@@ -336,40 +276,8 @@ fn catalog_iter_probe_schema() -> &'static Schema {
             },
             policies: None,
             fields: vec![
-                SchemaField {
-                    name: "id".to_string(),
-                    field_type: "string".to_string(),
-                    primary: true,
-                    nullable: false,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: None,
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
-                SchemaField {
-                    name: "n".to_string(),
-                    field_type: "integer".to_string(),
-                    primary: false,
-                    nullable: true,
-                    indexed: false,
-                    unique: false,
-                    default: None,
-                    fk: None,
-                    validations: Vec::new(),
-                    policies: None,
-                    encrypted: false,
-                    personal: false,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: None,
-                },
+                SchemaField::new("id", "string").primary(),
+                SchemaField::new("n", "integer").nullable(),
             ],
             edges: Vec::new(),
             connections: Vec::new(),

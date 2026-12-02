@@ -50,22 +50,20 @@ pub(super) fn fields_tokens(fields: &[valence_schema_dsl::ParsedField]) -> Vec<T
             );
 
             quote! {
-                valence::SchemaField {
-                    name: #name_lit.to_string(),
-                    field_type: #field_type_lit.to_string(),
-                    primary: #primary_key,
-                    nullable: #nullable,
-                    indexed: #indexed,
-                    unique: #unique,
-                    default: #default_code,
-                    fk: #fk_code,
-                    validations: #validations_code,
-                    policies: #policies_code,
-                    encrypted: #encrypted,
-                    personal: #personal,
-                    enum_variants: Vec::new(),
-                    enum_type: None,
-                    model_path: #model_path_code,
+                {
+                    let mut field = valence::SchemaField::new(#name_lit, #field_type_lit);
+                    field.primary = #primary_key;
+                    field.nullable = #nullable;
+                    field.indexed = #indexed;
+                    field.unique = #unique;
+                    field.default = #default_code;
+                    field.fk = #fk_code;
+                    field.validations = #validations_code;
+                    field.policies = #policies_code;
+                    field.encrypted = #encrypted;
+                    field.personal = #personal;
+                    field.model_path = #model_path_code;
+                    field
                 }
             }
         })

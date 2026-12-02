@@ -64,23 +64,7 @@ fn schema_with_delete(
 }
 
 fn parent_id_field() -> SchemaField {
-    SchemaField {
-        name: "parent_id".into(),
-        field_type: "string".into(),
-        primary: false,
-        nullable: true,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("parent_id", "string").nullable()
 }
 
 fn schema_with_delete_fields(

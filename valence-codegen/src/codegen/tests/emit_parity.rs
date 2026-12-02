@@ -161,15 +161,15 @@ valence_schema! {
         .expect("codegen");
     let compact: String = generated.split_whitespace().collect();
     let name_row = compact
-        .split("valence::SchemaField{")
-        .find(|row| row.starts_with(r#"name:"name""#))
+        .split("valence::SchemaField::new(")
+        .find(|row| row.starts_with(r#""name","#))
         .expect("SchemaField row for `name`");
     assert!(
-        name_row.contains("indexed:true"),
+        name_row.contains("field.indexed=true"),
         "`name` should be indexed"
     );
     assert_eq!(
-        compact.matches("indexed:true").count(),
+        compact.matches("field.indexed=true").count(),
         1,
         "only `name` should be indexed"
     );

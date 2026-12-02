@@ -38,22 +38,12 @@ fn rule(name: &str, evaluator: &'static PrivacyRule) -> SchemaPolicyRule {
 }
 
 fn field(name: &str, policies: Option<SchemaPolicies>) -> SchemaField {
-    SchemaField {
-        name: name.into(),
-        field_type: "String".into(),
-        primary: name == "id",
-        nullable: name != "id",
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: vec![],
-        policies,
-        encrypted: false,
-        enum_variants: vec![],
-        enum_type: None,
-        model_path: None,
-        personal: false,
+    {
+        let mut f = SchemaField::new(name, "String");
+        f.primary = name == "id";
+        f.nullable = name != "id";
+        f.policies = policies;
+        f
     }
 }
 

@@ -177,23 +177,7 @@ mod tests {
     use valence_core::{FieldType, SchemaField};
 
     fn field(name: &str, ft: FieldType) -> SchemaField {
-        SchemaField {
-            name: name.into(),
-            field_type: ft.as_str(),
-            primary: false,
-            nullable: false,
-            indexed: false,
-            unique: false,
-            default: None,
-            fk: None,
-            validations: Vec::new(),
-            policies: None,
-            encrypted: false,
-            personal: false,
-            enum_variants: Vec::new(),
-            enum_type: None,
-            model_path: None,
-        }
+        SchemaField::new(name, ft.as_str())
     }
 
     #[test]

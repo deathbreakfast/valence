@@ -30,22 +30,11 @@ const NULLABLE: [(&str, &str); 8] = [
 ];
 
 fn schema_field(name: &str, field_type: &str, primary: bool) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: field_type.to_string(),
-        primary,
-        nullable: !primary,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        personal: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
+    {
+        let mut f = SchemaField::new(name, field_type);
+        f.primary = primary;
+        f.nullable = !primary;
+        f
     }
 }
 

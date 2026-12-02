@@ -519,9 +519,10 @@ impl DatabaseBackend for RedisBackend {
         for k in &dels {
             cmd.arg(k);
         }
-        let outcome: i64 = cmd.query_async(&mut conn).await.map_err(Self::map_err)?;
+        // A failed EVAL wrote nothing, so it releases the new claims like a failed guard.
+        let outcome: Result<i64> = cmd.query_async(&mut conn).await.map_err(Self::map_err);
 
-        let applied = outcome == 2;
+        let applied = matches!(outcome, Ok(2));
         for (ufield, old, new) in &moved {
             let stale = if applied { old.as_ref() } else { Some(new) };
             if let Some(s) = stale.and_then(Value::as_str) {
@@ -529,7 +530,7 @@ impl DatabaseBackend for RedisBackend {
                 let _: () = conn.del(&key).await.map_err(Self::map_err)?;
             }
         }
-        match outcome {
+        match outcome? {
             0 => Err(Error::NotFound(format!("{table}:{id}"))),
             1 => Err(Error::Conflict(format!(
                 "{table}:{id}: {field} changed since it was read"

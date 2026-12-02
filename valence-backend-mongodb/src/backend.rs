@@ -404,7 +404,12 @@ impl DatabaseBackend for MongoBackend {
         expected: &Value,
         patch: Value,
     ) -> Result<Value> {
-        if field == "id" || field == "_id" {
+        // Same rule as Surreal: a plain name only, so `$where`, `$expr` or a dotted path
+        // can't turn the guard into a query operator.
+        if field.is_empty()
+            || field == "id"
+            || !field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             return Err(Error::Validation(format!(
                 "{table}.{field} can't guard a compare-and-set"
             )));

@@ -1326,8 +1326,8 @@ pub async fn merge_record_typed_postgres(
     Ok(row_from_sqlx_postgres(&layout.table, layout, &row))
 }
 
-/// Compare-and-set partial-column write (Postgres): see
-/// [`compare_and_merge_record_typed_sqlite`]. The guard uses `IS NOT DISTINCT FROM`, so `null`
+/// Compare-and-set partial-column write (Postgres), the counterpart of
+/// `compare_and_merge_record_typed_sqlite`. The guard uses `IS NOT DISTINCT FROM`, so `null`
 /// matches `null`.
 ///
 /// # Errors

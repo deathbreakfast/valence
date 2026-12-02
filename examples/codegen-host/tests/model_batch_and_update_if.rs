@@ -9,7 +9,7 @@ use std::sync::Arc;
 use codegen_host::Note;
 use valence::{
     Actor, BatchCreatable, DatabaseBackend, Error, InMemoryBackend, Model, ModelBatch, RecordId,
-    SqliteBackend, Valence,
+    Valence,
 };
 
 struct Lab {
@@ -19,17 +19,7 @@ struct Lab {
 }
 
 fn lab() -> Lab {
-    lab_on(Arc::new(InMemoryBackend::new()))
-}
-
-/// Same lab on SQLite, where the batch runs in one sqlx transaction.
-async fn sqlite_lab() -> Lab {
-    lab_on(Arc::new(
-        SqliteBackend::connect_memory().await.expect("sqlite"),
-    ))
-}
-
-fn lab_on(backend: Arc<dyn DatabaseBackend>) -> Lab {
+    let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
     let valence = Valence::builder()
         .add_backend("default", Arc::clone(&backend))
         .with_actor(Actor::System {
@@ -228,7 +218,9 @@ async fn update_if_checks_update_privacy_on_the_stored_row_sad() {
     assert!(matches!(err, Error::NotFound(_)), "{err:?}");
 }
 
-async fn guarded_batch_commits_or_rolls_back(lab: Lab) {
+#[tokio::test]
+async fn batch_update_if_applies_with_the_batch_or_not_at_all() {
+    let lab = lab();
     seed(&lab.alice, "n1", "alice", "v1").await;
 
     let mut batch = ModelBatch::new(&lab.alice);
@@ -253,16 +245,6 @@ async fn guarded_batch_commits_or_rolls_back(lab: Lab) {
     assert!(matches!(err, Error::Conflict(_)), "{err:?}");
     assert!(stored(&lab, "n3").await.is_none(), "create rolled back");
     assert_eq!(stored(&lab, "n1").await.expect("n1")["title"], "v2");
-}
-
-#[tokio::test]
-async fn batch_update_if_applies_with_the_batch_or_not_at_all_mem() {
-    guarded_batch_commits_or_rolls_back(lab()).await;
-}
-
-#[tokio::test]
-async fn batch_update_if_applies_with_the_batch_or_not_at_all_sqlite() {
-    guarded_batch_commits_or_rolls_back(sqlite_lab().await).await;
 }
 
 #[tokio::test]

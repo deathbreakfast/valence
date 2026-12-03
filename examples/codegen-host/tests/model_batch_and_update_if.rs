@@ -1,5 +1,6 @@
-//! `ModelBatch` (privacy-checked all-or-nothing writes) and `update_if`
-//! (compare-and-set update), both under the session actor.
+//! `ModelBatch` (privacy-checked all-or-nothing writes), `update_if` (compare-and-set
+//! update) and `batch_update_if` (a compare-and-set row inside a batch), all under the
+//! session actor.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,15 +13,15 @@ use valence::{
 };
 
 struct Lab {
-    backend: Arc<InMemoryBackend>,
+    backend: Arc<dyn DatabaseBackend>,
     alice: Valence,
     bob: Valence,
 }
 
 fn lab() -> Lab {
-    let backend = Arc::new(InMemoryBackend::new());
+    let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
     let valence = Valence::builder()
-        .add_backend("default", Arc::clone(&backend) as Arc<dyn DatabaseBackend>)
+        .add_backend("default", Arc::clone(&backend))
         .with_actor(Actor::System {
             operation: "model_batch_lab".into(),
         })
@@ -85,6 +86,23 @@ async fn update_if(viewer: &Valence, n: Note, expected_title: &str) -> valence::
         serde_json::json!(expected_title),
         viewer,
         valence::use_!(r"In the **compare-and-set** suite, we **rename a note only if its title is unchanged** so the suite can check conflict handling. Developers running that example suite use this row."),
+    )
+    .await
+}
+
+async fn queue_update_if(
+    batch: &mut ModelBatch<'_>,
+    n: Note,
+    expected_title: &str,
+) -> valence::Result<()> {
+    let id = n.id().expect("id").id().to_string();
+    Note::batch_update_if(
+        &id,
+        n,
+        "title",
+        serde_json::json!(expected_title),
+        batch,
+        valence::use_!(r"In the **model batch** suite, we **queue a note rename that only applies if its title is unchanged** so the suite can check guarded rows in all-or-nothing writes. Developers running that example suite use this row."),
     )
     .await
 }
@@ -198,4 +216,50 @@ async fn update_if_checks_update_privacy_on_the_stored_row_sad() {
         .await
         .expect_err("no such row");
     assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn batch_update_if_applies_with_the_batch_or_not_at_all() {
+    let lab = lab();
+    seed(&lab.alice, "n1", "alice", "v1").await;
+
+    let mut batch = ModelBatch::new(&lab.alice);
+    queue_create(&mut batch, note("n2", "alice", "second"))
+        .await
+        .expect("queue create");
+    queue_update_if(&mut batch, note("n1", "alice", "v2"), "v1")
+        .await
+        .expect("queue guarded update");
+    batch.commit().await.expect("guard matches");
+    assert_eq!(stored(&lab, "n1").await.expect("n1")["title"], "v2");
+    assert_eq!(stored(&lab, "n2").await.expect("n2")["title"], "second");
+
+    let mut batch = ModelBatch::new(&lab.alice);
+    queue_create(&mut batch, note("n3", "alice", "third"))
+        .await
+        .expect("queue create");
+    queue_update_if(&mut batch, note("n1", "alice", "stale"), "v1")
+        .await
+        .expect("guard is checked at commit");
+    let err = batch.commit().await.expect_err("title moved on to v2");
+    assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+    assert!(stored(&lab, "n3").await.is_none(), "create rolled back");
+    assert_eq!(stored(&lab, "n1").await.expect("n1")["title"], "v2");
+}
+
+#[tokio::test]
+async fn batch_update_if_checks_update_privacy_when_queued_sad() {
+    let lab = lab();
+    seed(&lab.alice, "n1", "alice", "v1").await;
+
+    let mut batch = ModelBatch::new(&lab.bob);
+    let err = queue_update_if(&mut batch, note("n1", "bob", "taken"), "v1")
+        .await
+        .expect_err("only alice may update n1");
+    assert!(matches!(err, Error::Privacy(_)), "{err:?}");
+    let err = queue_update_if(&mut batch, note("nope", "bob", "x"), "v1")
+        .await
+        .expect_err("no such row");
+    assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+    assert!(batch.is_empty());
 }

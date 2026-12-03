@@ -561,6 +561,27 @@ impl DatabaseBackend for InMemoryBackend {
                     rows.remove(&id);
                     results.push(serde_json::Value::Null);
                 }
+                WriteOp::CompareAndMerge {
+                    id,
+                    field,
+                    expected,
+                    patch,
+                    ..
+                } => {
+                    let mut merged = rows
+                        .get(&id)
+                        .cloned()
+                        .ok_or_else(|| Error::NotFound(format!("{table}:{id}")))?;
+                    if merged.get(&field).unwrap_or(&serde_json::Value::Null) != &expected {
+                        return Err(Error::Conflict(format!(
+                            "{table}:{id}: {field} changed since it was read"
+                        )));
+                    }
+                    merge_patch(&mut merged, &patch);
+                    self.check_unique(Some(rows), &table, &id, &merged)?;
+                    rows.insert(id, merged.clone());
+                    results.push(merged);
+                }
             }
         }
         for (table, rows) in staged {

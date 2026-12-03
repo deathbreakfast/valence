@@ -12,9 +12,10 @@ use crate::json_merge;
 use crate::query::prepare_compiled_postgres;
 use crate::sqlite_ops::assert_safe_table;
 use crate::typed_table::{
-    create_record_typed_postgres, define_unique_index_column_postgres,
-    ensure_layout_for_write_postgres, get_record_typed_postgres, map_select_row_postgres,
-    merge_record_typed_postgres, update_record_typed_postgres, WriteEnsureCache,
+    compare_and_merge_record_typed_postgres, create_record_typed_postgres,
+    define_unique_index_column_postgres, ensure_layout_for_write_postgres,
+    get_record_typed_postgres, map_select_row_postgres, merge_record_typed_postgres,
+    update_record_typed_postgres, WriteEnsureCache,
 };
 
 pub fn ensure_table_ddl_postgres(table: &str) -> String {
@@ -193,6 +194,37 @@ pub async fn merge_record_postgres(
     }
     let layout = StorageLayout::resolve_for_write(table, &patch)?;
     merge_record_typed_postgres(&mut *conn, &layout, id, patch, ensured).await
+}
+
+/// Compare-and-set merge on a table with a registered schema (Postgres).
+///
+/// # Errors
+///
+/// [`Error::Validation`] when `table` has no registered schema (its columns aren't known, so
+/// the guard can't be checked in one statement); otherwise see
+/// the typed `compare_and_merge_record_typed_postgres` (`NotFound`, `Conflict`, `Validation`).
+pub async fn compare_and_merge_record_postgres(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    id: &str,
+    field: &str,
+    expected: &Value,
+    patch: Value,
+    ensured: &WriteEnsureCache,
+) -> Result<Value> {
+    if valence_core::schema::SchemaRegistry::global()
+        .get_full_schema(table)
+        .is_none()
+    {
+        return Err(Error::Validation(format!(
+            "compare_and_merge_record needs a registered schema for {table}"
+        )));
+    }
+    let layout = StorageLayout::resolve_for_write(table, &patch)?;
+    compare_and_merge_record_typed_postgres(
+        &mut *conn, &layout, id, field, expected, patch, ensured,
+    )
+    .await
 }
 
 pub async fn delete_record_postgres(

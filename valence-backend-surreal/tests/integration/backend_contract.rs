@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use valence_backend_surreal::{connect_embedded_at_path, EmbeddedEngine, SurrealEmbeddedBackend};
-use valence_testkit::{run_backend_contract, run_row_filter_parity};
+use valence_testkit::{
+    run_backend_contract, run_compare_and_merge_contract, run_row_filter_parity,
+};
 
 #[tokio::test]
 async fn surreal_mem_passes_port_contract() {
@@ -29,4 +31,14 @@ async fn surreal_mem_filters_match_sqlite() {
     run_row_filter_parity(backend)
         .await
         .expect("row filter parity");
+}
+
+#[tokio::test]
+async fn surreal_mem_passes_compare_and_merge_contract() {
+    let db = connect_embedded_at_path(EmbeddedEngine::Mem, "mem", "test", "test")
+        .await
+        .expect("connect");
+    run_compare_and_merge_contract(Arc::new(SurrealEmbeddedBackend::new(db)))
+        .await
+        .expect("compare_and_merge contract");
 }

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Guarded rows in `ModelBatch`. Generated models get `batch_update_if(id, data, field,
+  expected, batch, purpose)`, which runs `update_if`'s privacy checks when the row is queued
+  and adds a `WriteOp::CompareAndMerge`. At commit a stale guard fails the whole batch with
+  `Error::Conflict` and nothing is written. mem, SQLite and Postgres apply the new op inside
+  their batch. **Breaking for exhaustive matches on `WriteOp`:** add an arm for
+  `CompareAndMerge`.
+- `DatabaseBackend::compare_and_merge_record` on Postgres (`IS NOT DISTINCT FROM` guard in
+  one `UPDATE`, typed tables only, like SQLite), MongoDB (filtered `find_one_and_update`), Redis
+  (guard and sparse write in one Lua script), SurrealDB (`UPDATE … WHERE`) and IndraDB (read,
+  compare and write under a backend-local lock). `valence-testkit` gains
+  `run_compare_and_merge_contract`.
 - Keyset paging. `StringPredicate` gains `GreaterThan`, `GreaterThanOrEqual` and
   `LessThanOrEqual`, and `RecordPredicate` gains `GreaterThan` and `LessThan`; on the `id` field
   they compare the bare id. `QueryCore::where_any` adds one `(a AND b) OR (c)` term next to the

@@ -90,6 +90,21 @@ pub enum WriteOp {
         /// Primary key of the row to delete.
         id: String,
     },
+    /// Same as [`DatabaseBackend::compare_and_merge_record`]: a guarded patch. When the row
+    /// is gone ([`Error::NotFound`]) or `field` no longer equals `expected`
+    /// ([`Error::Conflict`]), the whole batch fails and nothing is written.
+    CompareAndMerge {
+        /// Target table.
+        table: String,
+        /// Primary key of the row to patch.
+        id: String,
+        /// Field whose stored value guards the write.
+        field: String,
+        /// Value `field` must still hold (`null` also matches a missing field).
+        expected: serde_json::Value,
+        /// Partial JSON object.
+        patch: serde_json::Value,
+    },
 }
 
 impl WriteOp {
@@ -101,7 +116,8 @@ impl WriteOp {
             | Self::Update { table, .. }
             | Self::Merge { table, .. }
             | Self::Upsert { table, .. }
-            | Self::Delete { table, .. } => table,
+            | Self::Delete { table, .. }
+            | Self::CompareAndMerge { table, .. } => table,
         }
     }
 }
@@ -285,7 +301,7 @@ pub trait DatabaseBackend: Send + Sync + std::fmt::Debug + 'static {
     ///
     /// **Contract:** returns the patched row. Returns [`Error::NotFound`] when the row is absent
     /// and [`Error::Conflict`] when `field` holds another value, writing nothing in either case.
-    /// Default returns `Error::Internal`; mem, SQLite and hybrid override it.
+    /// Default returns `Error::Internal`; every bundled backend overrides it.
     async fn compare_and_merge_record(
         &self,
         table: &str,

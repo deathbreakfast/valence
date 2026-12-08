@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use valence_backend_indradb::IndradbBackend;
 use valence_core::{DatabaseBackend, RecordId};
-use valence_testkit::run_backend_contract;
+use valence_testkit::{run_backend_contract, run_compare_and_merge_contract};
 
 #[tokio::test]
 async fn indradb_backend_passes_port_contract() {
@@ -16,6 +16,13 @@ async fn indradb_backend_passes_port_contract() {
     run_backend_contract(backend)
         .await
         .expect("backend contract");
+}
+
+#[tokio::test]
+async fn indradb_backend_passes_compare_and_merge_contract() {
+    run_compare_and_merge_contract(Arc::new(IndradbBackend::new()))
+        .await
+        .expect("compare_and_merge contract");
 }
 
 #[tokio::test]

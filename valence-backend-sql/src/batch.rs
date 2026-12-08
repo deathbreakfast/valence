@@ -5,12 +5,12 @@ use valence_core::backend::WriteOp;
 use valence_core::error::{Error, Result};
 
 use crate::postgres_ops::{
-    create_record_postgres, delete_record_postgres, get_record_postgres, merge_record_postgres,
-    update_record_postgres,
+    compare_and_merge_record_postgres, create_record_postgres, delete_record_postgres,
+    get_record_postgres, merge_record_postgres, update_record_postgres,
 };
 use crate::sqlite_ops::{
-    create_record_sqlite, delete_record_sqlite, get_record_sqlite, merge_record_sqlite,
-    update_record_sqlite,
+    compare_and_merge_record_sqlite, create_record_sqlite, delete_record_sqlite, get_record_sqlite,
+    merge_record_sqlite, update_record_sqlite,
 };
 use crate::typed_table::WriteEnsureCache;
 
@@ -65,6 +65,18 @@ pub async fn apply_batch_sqlite(
                 delete_record_sqlite(&mut tx, &table, &id).await?;
                 Value::Null
             }
+            WriteOp::CompareAndMerge {
+                table,
+                id,
+                field,
+                expected,
+                patch,
+            } => {
+                compare_and_merge_record_sqlite(
+                    &mut tx, &table, &id, &field, &expected, patch, &staged,
+                )
+                .await?
+            }
         };
         results.push(row);
     }
@@ -112,6 +124,18 @@ pub async fn apply_batch_postgres(
             WriteOp::Delete { table, id } => {
                 delete_record_postgres(&mut tx, &table, &id).await?;
                 Value::Null
+            }
+            WriteOp::CompareAndMerge {
+                table,
+                id,
+                field,
+                expected,
+                patch,
+            } => {
+                compare_and_merge_record_postgres(
+                    &mut tx, &table, &id, &field, &expected, patch, &staged,
+                )
+                .await?
             }
         };
         results.push(row);

@@ -3,14 +3,15 @@
 use sqlx::postgres::PgPool;
 
 use valence_backend_sql::{
-    apply_batch_postgres, apply_ttl_policy_postgres, create_record_postgres, define_index_postgres,
-    define_unique_index_postgres, delete_record_postgres, ensure_edges_postgres,
-    ensure_table_postgres, ensure_typed_table_postgres, execute_select_postgres,
-    get_edge_sources_postgres, get_edge_targets_postgres, get_record_postgres,
-    inspect_typed_layout_postgres, merge_record_postgres, read_schema_version_postgres,
-    relate_edge_postgres, scan_edges_postgres, scan_table_typed_postgres, sql_capabilities,
-    sync_typed_table_postgres, ttl_deferred, unrelate_edge_postgres, update_record_postgres,
-    write_schema_version_postgres, WriteEnsureCache,
+    apply_batch_postgres, apply_ttl_policy_postgres, compare_and_merge_record_postgres,
+    create_record_postgres, define_index_postgres, define_unique_index_postgres,
+    delete_record_postgres, ensure_edges_postgres, ensure_table_postgres,
+    ensure_typed_table_postgres, execute_select_postgres, get_edge_sources_postgres,
+    get_edge_targets_postgres, get_record_postgres, inspect_typed_layout_postgres,
+    merge_record_postgres, read_schema_version_postgres, relate_edge_postgres, scan_edges_postgres,
+    scan_table_typed_postgres, sql_capabilities, sync_typed_table_postgres, ttl_deferred,
+    unrelate_edge_postgres, update_record_postgres, write_schema_version_postgres,
+    WriteEnsureCache,
 };
 use valence_core::backend::{DatabaseBackend, EdgeRow, WriteOp};
 use valence_core::compiled_query::CompiledQuery;
@@ -207,6 +208,26 @@ impl DatabaseBackend for PostgresBackend {
             &mut *self.conn().await?,
             table,
             id,
+            patch,
+            &self.layout_ensured,
+        )
+        .await
+    }
+
+    async fn compare_and_merge_record(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        expected: &serde_json::Value,
+        patch: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        compare_and_merge_record_postgres(
+            &mut *self.conn().await?,
+            table,
+            id,
+            field,
+            expected,
             patch,
             &self.layout_ensured,
         )

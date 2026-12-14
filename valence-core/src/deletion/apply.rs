@@ -27,9 +27,29 @@ use crate::schema::SchemaRegistry;
 ///
 /// Returns privacy denials for CascadeDelete, or backend errors for merge/unrelate/delete.
 pub async fn apply_deletion_node(node: &DeletionNode, valence: &Valence) -> Result<()> {
+    apply_node(node, valence, true).await
+}
+
+/// Like [`apply_deletion_node`], but skips the per-node Delete privacy re-check.
+///
+/// Only for a node of a DAG that [`check_dag_delete_privacy`](crate::deletion::check_dag_delete_privacy)
+/// already authorized under the same actor. Children apply before their parent, so a
+/// re-check would see the parent's state after its cascade, such as grant rows already gone.
+///
+/// # Errors
+///
+/// Backend errors for merge/unrelate/delete.
+pub async fn apply_preauthorized_deletion_node(
+    node: &DeletionNode,
+    valence: &Valence,
+) -> Result<()> {
+    apply_node(node, valence, false).await
+}
+
+async fn apply_node(node: &DeletionNode, valence: &Valence, check_privacy: bool) -> Result<()> {
     match &node.action {
         DeletionAction::CascadeDelete => {
-            apply_cascade_delete(&node.table, &node.record_id, valence).await
+            apply_cascade_delete(&node.table, &node.record_id, valence, check_privacy).await
         }
         DeletionAction::SetNull { field } => {
             apply_set_null(&node.table, &node.record_id, field, valence).await
@@ -40,7 +60,12 @@ pub async fn apply_deletion_node(node: &DeletionNode, valence: &Valence) -> Resu
     }
 }
 
-async fn apply_cascade_delete(table: &str, record_id: &str, valence: &Valence) -> Result<()> {
+async fn apply_cascade_delete(
+    table: &str,
+    record_id: &str,
+    valence: &Valence,
+    check_privacy: bool,
+) -> Result<()> {
     let Some(existing) = QueryCore::get_stored_record_json(
         table,
         record_id,
@@ -56,9 +81,16 @@ async fn apply_cascade_delete(table: &str, record_id: &str, valence: &Valence) -
         read_cache::invalidate(table, record_id);
         return Ok(());
     };
-    if let Some(schema) = SchemaRegistry::global().get_schema(table) {
-        PrivacyEvaluator::check_entity_access(schema, PrivacyOperation::Delete, &existing, valence)
+    if check_privacy {
+        if let Some(schema) = SchemaRegistry::global().get_schema(table) {
+            PrivacyEvaluator::check_entity_access(
+                schema,
+                PrivacyOperation::Delete,
+                &existing,
+                valence,
+            )
             .await?;
+        }
     }
     let backend = valence.backend_for_table(table)?;
     backend.delete_record(table, record_id).await?;

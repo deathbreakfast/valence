@@ -36,6 +36,9 @@ const TABLES: [&str; 4] = ["sd_hop0", "sd_hop1", "sd_hop2", "sd_hop3"];
 const HOPS: usize = TABLES.len() - 1;
 
 /// Stack one nested read may take in a debug build, in bytes.
+///
+/// Measured on rustc 1.100: 117,456 bytes per hop before the query layers boxed their
+/// child futures, 44,000 after.
 const MAX_HOP_BYTES: usize = 64 * 1024;
 
 thread_local! {

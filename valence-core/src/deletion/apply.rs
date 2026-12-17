@@ -62,10 +62,21 @@ async fn apply_cascade_delete(table: &str, record_id: &str, valence: &Valence) -
     }
     let backend = valence.backend_for_table(table)?;
     backend.delete_record(table, record_id).await?;
+    after_cascade_delete(table, record_id, existing, valence).await;
+    Ok(())
+}
+
+/// Work that follows a physical cascade delete: cache invalidation, best-effort ownership
+/// completion, then the table's queued Delete side effects with the pre-delete row.
+pub(crate) async fn after_cascade_delete(
+    table: &str,
+    record_id: &str,
+    existing: serde_json::Value,
+    valence: &Valence,
+) {
     read_cache::invalidate(table, record_id);
     let _ = OwnershipService::mark_deleted_ownership(table, record_id, valence).await;
     dispatch_queued_delete_side_effects(table, existing, valence).await;
-    Ok(())
 }
 
 async fn apply_set_null(

@@ -1404,6 +1404,115 @@ pub async fn compare_and_merge_record_typed_postgres(
     )))
 }
 
+/// Look up the column for each filter field of a count guard.
+fn guard_columns<'l>(
+    layout: &'l StorageLayout,
+    filter: &[(String, Value)],
+) -> Result<Vec<&'l LayoutField>> {
+    filter
+        .iter()
+        .map(|(field, _)| {
+            layout
+                .fields
+                .iter()
+                .find(|f| &f.name == field)
+                .ok_or_else(|| {
+                    Error::Validation(format!(
+                        "{}.{field} is not a column, so it can't filter a count guard",
+                        layout.table
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// Count rows of `table` whose columns equal every `filter` value (SQLite; `null` matches
+/// `null`). A table that doesn't exist yet counts zero.
+///
+/// The batch that calls this opened its transaction with `BEGIN IMMEDIATE`, so no other
+/// writer can change the rows between this count and the batch's commit.
+///
+/// # Errors
+///
+/// [`Error::Validation`] when a filter field isn't a column of the table.
+pub async fn count_matching_typed_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    filter: &[(String, Value)],
+) -> Result<u64> {
+    assert_safe_table(table)?;
+    let Some(live) = inspect_typed_layout_sqlite(&mut *conn, table).await? else {
+        return Ok(0);
+    };
+    if live.fields.is_empty() {
+        return Ok(0);
+    }
+    let layout = layout_with_registry_storage(table, live);
+    let columns = guard_columns(&layout, filter)?;
+    let mut q = format!("SELECT COUNT(*) FROM {}", quote_sql_ident(table));
+    for (i, col) in columns.iter().enumerate() {
+        q.push_str(if i == 0 { " WHERE " } else { " AND " });
+        q.push_str(&format!("{} IS ?", quote_sql_ident(&col.name)));
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for (col, (_, value)) in columns.iter().zip(filter) {
+        query = bind_sqlite(query, col.storage, value)?;
+    }
+    let row = query
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| Error::database(e.to_string()))?;
+    let n: i64 = row.try_get(0).map_err(|e| Error::database(e.to_string()))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// Count rows of `table` whose columns equal every `filter` value (Postgres; `null` matches
+/// `null`), locking each counted row `FOR UPDATE` in id order. A table that doesn't exist
+/// yet counts zero.
+///
+/// The locks hold until the transaction ends, so another guarded batch counting the same
+/// rows waits, and on resuming skips rows this one deleted and re-checks rows it updated.
+/// Locking in id order keeps two such batches from deadlocking each other.
+///
+/// # Errors
+///
+/// [`Error::Validation`] when a filter field isn't a column of the table.
+pub async fn count_matching_typed_postgres(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    filter: &[(String, Value)],
+) -> Result<u64> {
+    assert_safe_table(table)?;
+    let Some(live) = inspect_typed_layout_postgres(&mut *conn, table).await? else {
+        return Ok(0);
+    };
+    if live.fields.is_empty() {
+        return Ok(0);
+    }
+    let layout = layout_with_registry_storage(table, live);
+    let columns = guard_columns(&layout, filter)?;
+    let id = quote_sql_ident("id");
+    let mut q = format!("SELECT {id} FROM {}", quote_sql_ident(table));
+    for (i, col) in columns.iter().enumerate() {
+        q.push_str(if i == 0 { " WHERE " } else { " AND " });
+        q.push_str(&format!(
+            "{} IS NOT DISTINCT FROM ${}",
+            quote_sql_ident(&col.name),
+            i + 1
+        ));
+    }
+    q.push_str(&format!(" ORDER BY {id} FOR UPDATE"));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for (col, (_, value)) in columns.iter().zip(filter) {
+        query = bind_postgres(query, col.storage, value)?;
+    }
+    let rows = query
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| Error::database(e.to_string()))?;
+    Ok(rows.len() as u64)
+}
+
 /// Map a sqlx SQLite row with arbitrary columns into Valence JSON (SELECT *).
 ///
 /// SQLite type affinity lets `try_get::<String>` succeed for INTEGER columns

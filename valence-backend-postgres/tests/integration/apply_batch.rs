@@ -21,3 +21,20 @@ async fn postgres_apply_batch_contract() {
         .await
         .expect("apply_batch contract");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_count_guard_and_concurrent_step_downs() {
+    let backend = match PostgresBackend::builder().from_env_defaults().build().await {
+        Ok(b) => Arc::new(b),
+        Err(e) => {
+            eprintln!("postgres builder resolve/connect failed: {e} — skipping");
+            return;
+        }
+    };
+    valence_testkit::run_require_count_contract(backend.clone())
+        .await
+        .expect("require-count contract");
+    valence_testkit::run_require_count_race_contract(backend)
+        .await
+        .expect("race contract");
+}

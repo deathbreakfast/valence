@@ -517,6 +517,28 @@ impl DatabaseBackend for InMemoryBackend {
         let mut results = Vec::with_capacity(ops.len());
         for op in ops {
             let table = op.table().to_string();
+            if let WriteOp::RequireCount {
+                filter, at_least, ..
+            } = &op
+            {
+                let rows = staged.get(&table).or_else(|| guard.get(&table));
+                let matching = rows.map_or(0, |rows| {
+                    rows.values()
+                        .filter(|row| {
+                            filter.iter().all(|(field, value)| {
+                                row.get(field).unwrap_or(&serde_json::Value::Null) == value
+                            })
+                        })
+                        .count()
+                });
+                if (matching as u64) < *at_least {
+                    return Err(Error::PreconditionFailed(format!(
+                        "{table}: {matching} matching rows, at least {at_least} required"
+                    )));
+                }
+                results.push(serde_json::Value::Null);
+                continue;
+            }
             let rows = staged
                 .entry(table.clone())
                 .or_insert_with(|| guard.get(&table).cloned().unwrap_or_default());
@@ -581,6 +603,11 @@ impl DatabaseBackend for InMemoryBackend {
                     self.check_unique(Some(rows), &table, &id, &merged)?;
                     rows.insert(id, merged.clone());
                     results.push(merged);
+                }
+                WriteOp::RequireCount { .. } => {
+                    return Err(Error::Internal(
+                        "apply_batch: RequireCount reached the write arm".into(),
+                    ));
                 }
             }
         }

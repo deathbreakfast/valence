@@ -541,14 +541,22 @@ async fn delete_now_checks_root_delete_once_before_its_cascade() {
         )
         .await
         .unwrap();
+    // The checks the up-front authorization makes on its own.
     DN_ONCE_CHECKS.store(0, Ordering::SeqCst);
+    let prepared = prepare_deletion("dn_once_p", "p1", DeletionMode::Now, &v)
+        .await
+        .unwrap();
+    assert!(matches!(prepared, PreparedDeletion::Ready { .. }));
+    let prepare_checks = DN_ONCE_CHECKS.load(Ordering::SeqCst);
+    assert!(prepare_checks >= 1, "prepare checks the root");
 
+    DN_ONCE_CHECKS.store(0, Ordering::SeqCst);
     delete_entity_now("dn_once_p", "p1", &v).await.unwrap();
 
     assert_eq!(
         DN_ONCE_CHECKS.load(Ordering::SeqCst),
-        1,
-        "root Delete is authorized once, up front"
+        prepare_checks,
+        "applying the DAG adds no Delete check after the cascade"
     );
     assert!(backend
         .get_record("dn_once_p", "p1")

@@ -262,7 +262,13 @@ impl PrivacyEvaluator {
         v: &Valence,
         ctx: &mut super::defer_to_edge::DeferCtx,
     ) -> Result<()> {
-        match Self::decide_entity_access_with_ctx(schema, op, raw_data, v, ctx).await? {
+        // Boxed: a policy that queries another table re-enters this check once per hop, and
+        // the unboxed decision future made every hop's debug poll frame several KiB larger.
+        match Box::pin(Self::decide_entity_access_with_ctx(
+            schema, op, raw_data, v, ctx,
+        ))
+        .await?
+        {
             AccessDecision::Allow => Ok(()),
             AccessDecision::Deny { message, .. } => Err(Error::Privacy(message)),
         }
@@ -284,13 +290,13 @@ impl PrivacyEvaluator {
         v: &Valence,
     ) -> Result<Option<String>> {
         let mut ctx = super::defer_to_edge::DeferCtx::default();
-        match Self::decide_entity_access_with_ctx(
+        match Box::pin(Self::decide_entity_access_with_ctx(
             schema,
             PrivacyOperation::Read,
             raw_data,
             v,
             &mut ctx,
-        )
+        ))
         .await?
         {
             AccessDecision::Allow => Ok(None),

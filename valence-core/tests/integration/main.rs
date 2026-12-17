@@ -16,6 +16,7 @@ mod deletion_set_null_apply;
 mod entity_read;
 mod ownership_list;
 mod port_extensions;
+mod privacy_stack_depth;
 mod query_stats;
 mod register_logical;
 mod typed_field_roundtrip_mem;

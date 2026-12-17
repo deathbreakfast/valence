@@ -12,7 +12,9 @@ use crate::sqlite_ops::{
     compare_and_merge_record_sqlite, create_record_sqlite, delete_record_sqlite, get_record_sqlite,
     merge_record_sqlite, update_record_sqlite,
 };
-use crate::typed_table::WriteEnsureCache;
+use crate::typed_table::{
+    count_matching_typed_postgres, count_matching_typed_sqlite, WriteEnsureCache,
+};
 
 /// Content for an upsert that turns into a create: the explicit id stamped in.
 fn with_record_id(table: &str, id: &str, content: Value) -> Value {
@@ -23,11 +25,27 @@ fn with_record_id(table: &str, id: &str, content: Value) -> Value {
     content
 }
 
-/// Apply `ops` in one SQLite transaction; returns one row per op (`Null` for deletes).
+/// Fail with [`Error::PreconditionFailed`] when a count guard found too few rows.
+fn require_at_least(table: &str, matching: u64, at_least: u64) -> Result<Value> {
+    if matching < at_least {
+        return Err(Error::PreconditionFailed(format!(
+            "{table}: {matching} matching rows, at least {at_least} required"
+        )));
+    }
+    Ok(Value::Null)
+}
+
+/// Apply `ops` in one SQLite transaction; returns one row per op (`Null` for deletes and
+/// count guards).
 ///
 /// Each op behaves like the matching single-row backend method. When any op fails the
 /// transaction rolls back and nothing is visible. Layout DDL a write needs runs inside the
 /// transaction; `ensured` learns about it only after commit.
+///
+/// The transaction opens with `BEGIN IMMEDIATE`, taking the database write lock before the
+/// first op. A concurrent batch waits for it (up to the pool's busy timeout) instead of
+/// failing when it tries to upgrade a read, and a [`WriteOp::RequireCount`] guard sees no
+/// other writer between its count and the commit.
 pub async fn apply_batch_sqlite(
     pool: &sqlx::SqlitePool,
     ops: Vec<WriteOp>,
@@ -38,12 +56,20 @@ pub async fn apply_batch_sqlite(
     }
     let staged = ensured.snapshot();
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     let mut results = Vec::with_capacity(ops.len());
     for op in ops {
         let row = match op {
+            WriteOp::RequireCount {
+                table,
+                filter,
+                at_least,
+            } => {
+                let n = count_matching_typed_sqlite(&mut tx, &table, &filter).await?;
+                require_at_least(&table, n, at_least)?
+            }
             WriteOp::Create { table, content } => {
                 create_record_sqlite(&mut tx, &table, content, &staged).await?
             }
@@ -88,6 +114,10 @@ pub async fn apply_batch_sqlite(
 }
 
 /// Apply `ops` in one Postgres transaction; same contract as [`apply_batch_sqlite`].
+///
+/// The transaction runs at the default READ COMMITTED level. A [`WriteOp::RequireCount`]
+/// guard locks every row it counts `FOR UPDATE`, so a concurrent batch guarding the same
+/// rows waits for this one and then counts what it left behind.
 pub async fn apply_batch_postgres(
     pool: &sqlx::PgPool,
     ops: Vec<WriteOp>,
@@ -104,6 +134,14 @@ pub async fn apply_batch_postgres(
     let mut results = Vec::with_capacity(ops.len());
     for op in ops {
         let row = match op {
+            WriteOp::RequireCount {
+                table,
+                filter,
+                at_least,
+            } => {
+                let n = count_matching_typed_postgres(&mut tx, &table, &filter).await?;
+                require_at_least(&table, n, at_least)?
+            }
             WriteOp::Create { table, content } => {
                 create_record_postgres(&mut tx, &table, content, &staged).await?
             }

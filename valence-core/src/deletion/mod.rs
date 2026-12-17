@@ -10,6 +10,7 @@ mod side_effect_dispatch;
 
 pub mod dag;
 
+pub(crate) use apply::after_cascade_delete;
 pub use apply::{apply_deletion_node, apply_preauthorized_deletion_node};
 pub use dag_privacy::{check_dag_delete_privacy, check_dag_delete_privacy_with_registry};
 pub use dispatch::{

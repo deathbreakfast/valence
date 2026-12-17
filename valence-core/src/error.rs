@@ -41,6 +41,11 @@ pub enum Error {
     /// A compare-and-set write found the row changed since it was read; nothing was written.
     #[error("Conflict: {0}")]
     Conflict(String),
+
+    /// A batch guard ([`crate::WriteOp::RequireCount`]) no longer held when the batch ran;
+    /// nothing in the batch was written.
+    #[error("Precondition failed: {0}")]
+    PreconditionFailed(String),
 }
 
 impl From<serde_json::Error> for Error {

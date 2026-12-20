@@ -295,7 +295,7 @@ pub trait BatchCreatable: Serialize + DeserializeOwned + Send + 'static {
     ///
     /// # Errors
     ///
-    /// [`Error::Validation`](crate::error::Error::Validation) when a required field is
+    /// [`Error::Validation`] when a required field is
     /// missing or null.
     fn validate_batch_row(_row: &serde_json::Value) -> Result<()> {
         Ok(())

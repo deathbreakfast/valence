@@ -162,19 +162,43 @@ async fn batch_delete_unlinks_edges_only_after_commit() {
     };
     assert_eq!(edges().await, 1);
 
-    // A failed guard deletes nothing and unlinks nothing.
+    // Deleting the label is what unlinks `note_label` edges: the graph removes edges when
+    // the connection's target goes. A failed guard deletes nothing and unlinks nothing.
+    let label_id = label.id().expect("label id").id().to_string();
     let mut batch = ModelBatch::new(&lab.alice);
     require_leads(&mut batch, 2);
-    queue_delete(&mut batch, "n1").await.expect("queue delete");
+    batch
+        .delete_now::<Label>(
+            &label_id,
+            valence::use_!(r"In the **guarded batch delete** suite, we **queue a label delete in a batch** so the suite can check its edges go only once the batch commits. Developers running that example suite use this row."),
+        )
+        .await
+        .expect("queue label delete");
     let err = batch.commit().await.expect_err("n1 is the only lead");
     assert!(matches!(err, Error::PreconditionFailed(_)), "{err:?}");
-    assert!(stored(&lab, "n1").await.is_some());
+    assert!(lab
+        .backend
+        .get_record("label", &label_id)
+        .await
+        .expect("raw")
+        .is_some());
     assert_eq!(edges().await, 1, "edges stay when the batch fails");
 
     let mut batch = ModelBatch::new(&lab.alice);
-    queue_delete(&mut batch, "n1").await.expect("queue delete");
+    batch
+        .delete_now::<Label>(
+            &label_id,
+            valence::use_!(r"In the **guarded batch delete** suite, we **queue a label delete in a batch** so the suite can check its edges go only once the batch commits. Developers running that example suite use this row."),
+        )
+        .await
+        .expect("queue label delete");
     batch.commit().await.expect("unguarded delete");
-    assert!(stored(&lab, "n1").await.is_none());
+    assert!(lab
+        .backend
+        .get_record("label", &label_id)
+        .await
+        .expect("raw")
+        .is_none());
     assert_eq!(edges().await, 0, "edges are unlinked after commit");
 }
 

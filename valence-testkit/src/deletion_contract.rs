@@ -22,6 +22,8 @@ pub async fn run_deletion_contract(backend: Arc<dyn DatabaseBackend>) -> Result<
         "deletion capture dispatcher must be registered"
     );
 
+    valence_core::deletion::register_deletion_run_schema_for_tests();
+
     let v = Valence::builder()
         .add_backend("default", Arc::clone(&backend))
         .with_actor(Actor::User {
@@ -39,7 +41,7 @@ pub async fn run_deletion_contract(backend: Arc<dyn DatabaseBackend>) -> Result<
         )
         .await?;
 
-    let actor_json = serde_json::to_value(v.actor()).unwrap_or(serde_json::Value::Null);
+    let actor_json = serde_json::to_value(v.actor())?;
     let run_id =
         DeletionService::create_run("deletion_contract_smoke", "d1", actor_json.clone(), &v)
             .await?;

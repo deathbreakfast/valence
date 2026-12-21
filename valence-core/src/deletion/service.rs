@@ -1,30 +1,45 @@
 //! Persistence helpers for `valence_deletion_run` (host platform table).
+//!
+//! Every method acts as the caller's actor. The table's schema and privacy policies come from
+//! the host platform crate that registers `valence_deletion_run`; reads drop the runs the
+//! caller can't see, and writes are refused with [`Error::Privacy`] when no policy admits the
+//! caller. Background jobs that need every run start as [`crate::actor::Actor::System`].
 
 use chrono::Utc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::actor::Actor;
 use crate::admin_entity_delete::{DeletionRequestMeta, DELETION_DUE_DAYS};
 use crate::data_use::DataUsePurpose;
 use crate::error::{Error, Result};
+use crate::privacy::{PrivacyEvaluator, PrivacyOperation};
 use crate::query::{QueryCore, SortDirection, StringPredicate};
 use crate::runtime::Valence;
+use crate::schema::{SchemaMetadata, SchemaRegistry};
 
-fn system_valence(v: &Valence) -> Valence {
-    v.with_actor(Actor::System {
-        operation: "valence_deletion_run".to_string(),
-    })
+const RUN_TABLE: &str = "valence_deletion_run";
+
+/// Run statuses that still have work left.
+const ACTIVE_STATUSES: [&str; 3] = ["queued", "scanning", "processing"];
+
+fn run_schema() -> Result<&'static SchemaMetadata> {
+    SchemaRegistry::lookup(RUN_TABLE)
+        .ok_or_else(|| Error::NotFound(format!("Schema not found: {RUN_TABLE}")))
 }
 
 pub struct DeletionService;
 
 impl DeletionService {
-    /// Create a queued run with no reason or ticket; see [`Self::create_run_with_request`].
+    /// Insert a `queued` run for `root_table`/`root_record_id` and return its id.
+    ///
+    /// `actor_json` is stored as a string in `requested_by`. The run table's create policy
+    /// decides who may insert it; the host platform's policy lets an actor create runs that
+    /// name itself as the requester.
     ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// [`Error::NotFound`] when no `valence_deletion_run` schema is registered,
+    /// [`Error::Privacy`] when the create policy refuses the caller, and backend errors.
     pub async fn create_run(
         root_table: &str,
         root_record_id: &str,
@@ -56,9 +71,7 @@ impl DeletionService {
         v: &Valence,
     ) -> Result<String> {
         let run_id = Uuid::new_v4().to_string();
-        let requested_by = actor_json.to_string();
-        let sys = system_valence(v);
-        let backend = sys.backend_for_table("valence_deletion_run")?;
+        let schema = run_schema()?;
         let requested_at = Utc::now();
         let due_at = requested_at + chrono::Duration::days(DELETION_DUE_DAYS);
         let row = json!({
@@ -69,63 +82,91 @@ impl DeletionService {
             "total_steps": 0,
             "completed_steps": 0,
             "failed_steps": 0,
-            "requested_by": requested_by,
+            "requested_by": actor_json.to_string(),
             "requested_at": requested_at,
             "due_at": due_at,
             "reason": meta.reason,
             "ticket": meta.ticket,
         });
-        backend
-            .create_record("valence_deletion_run", row)
-            .await
-            .map_err(|e| Error::database(e.to_string()))?;
+        Self::create_record(
+            schema,
+            row,
+            v,
+            DataUsePurpose::new(
+                r"When someone asks to **delete a record**, we **save a deletion run** naming the record, **who asked** and when, so the cascade can be tracked until every related row is gone. The requester and platform admins can follow the run's progress.",
+                file!(),
+                line!(),
+            ),
+        )
+        .await?;
         Ok(run_id)
     }
 
+    /// Load one run, or `None` when it is missing or the caller can't read it.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// [`Error::NotFound`] when no `valence_deletion_run` schema is registered, and backend or
+    /// policy evaluation errors.
     pub async fn get_run_json(run_id: &str, v: &Valence) -> Result<Option<Value>> {
-        let sys = system_valence(v);
-        QueryCore::get_stored_record_json(
-            "valence_deletion_run",
+        QueryCore::get_record_json(
+            RUN_TABLE,
             run_id,
-            &sys,
+            v,
             DataUsePurpose::new(
-                r"When operators or workers inspect a **deletion run**, we **load that run's control row** so status and progress can be shown or updated. Platform automation and admin tooling use this metadata.",
+                r"When someone opens a **deletion run**, or the deletion workers pick one up, we **load that run** with its status, step counts, **who asked** and why, to show its progress or decide the next step. Only the requester, platform admins and the deletion workers can load it.",
                 file!(),
                 line!(),
             ),
         )
         .await
-        .map_err(|e| Error::database(e.to_string()))
     }
 
+    /// Merge `patch` into a run the caller may update.
+    ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// [`Error::NotFound`] for an unknown run (or a missing schema), [`Error::Privacy`] when
+    /// the update policy refuses the caller, and backend errors.
     pub async fn merge_run(run_id: &str, patch: Value, v: &Valence) -> Result<()> {
-        let sys = system_valence(v);
-        let backend = sys.backend_for_table("valence_deletion_run")?;
-        backend
-            .merge_record("valence_deletion_run", run_id, patch)
-            .await
-            .map_err(|e| Error::database(e.to_string()))
-            .map(|_| ())
+        let schema = run_schema()?;
+        let stored = QueryCore::get_stored_record_json(
+            RUN_TABLE,
+            run_id,
+            v,
+            DataUsePurpose::new(
+                r"Before a **deletion run** is changed (its progress, a cancel or retry, or the reason and ticket an admin adds), we **load the stored run** to check the person or job changing it is allowed to. Nothing from this load is shown; it only decides whether the change goes ahead.",
+                file!(),
+                line!(),
+            ),
+        )
+        .await?
+        .ok_or_else(|| Error::NotFound(format!("deletion run {run_id}")))?;
+        PrivacyEvaluator::check_entity_access(schema, PrivacyOperation::Update, &stored, v).await?;
+        Self::merge_record(
+            run_id,
+            patch,
+            v,
+            DataUsePurpose::new(
+                r"When a **deletion run** moves on (steps finish or fail, an admin cancels or retries it, or adds a reason and ticket), we **save those changes** on the run so its page shows where the deletion stands. The requester and platform admins see the result.",
+                file!(),
+                line!(),
+            ),
+        )
+        .await
     }
 
-    /// Runs for a specific root entity (most recent first).
+    /// Runs for one root record that the caller can read, newest first (at most 50).
     ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// Backend or policy evaluation errors.
     pub async fn list_runs_for_record(
         root_table: &str,
         root_record_id: &str,
         v: &Valence,
     ) -> Result<Vec<Value>> {
-        let sys = system_valence(v);
-        QueryCore::new("valence_deletion_run".to_string())
+        QueryCore::new(RUN_TABLE.to_string())
             .where_string(
                 "root_table".to_string(),
                 StringPredicate::Equals(root_table.to_string()),
@@ -137,25 +178,23 @@ impl DeletionService {
             .order_by("requested_at".to_string(), SortDirection::Desc)
             .limit(50)
             .execute(
-                &sys,
+                v,
                 DataUsePurpose::new(
-                    r"When operators list **deletion runs for a record**, we **query those control rows** so progress and history for that root can be shown. Platform admin tooling uses this listing.",
-                    file!(),
-                    line!(),
-                ),
+                r"On a **record's page**, we **list the deletion runs** for that record, with their status and **who asked**, so you can see whether it is being deleted. You only see the runs you asked for, unless you are a platform admin.",
+                file!(),
+                line!(),
+            ),
             )
             .await
-            .map_err(|e| Error::database(e.to_string()))
     }
 
-    /// Recent runs for a logical schema (matches `root_table`).
+    /// Recent runs for one table (`root_table`) that the caller can read (at most 50).
     ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// Backend or policy evaluation errors.
     pub async fn list_runs_for_schema(schema_table: &str, v: &Valence) -> Result<Vec<Value>> {
-        let sys = system_valence(v);
-        QueryCore::new("valence_deletion_run".to_string())
+        QueryCore::new(RUN_TABLE.to_string())
             .where_string(
                 "root_table".to_string(),
                 StringPredicate::Equals(schema_table.to_string()),
@@ -163,72 +202,101 @@ impl DeletionService {
             .order_by("requested_at".to_string(), SortDirection::Desc)
             .limit(50)
             .execute(
-                &sys,
+                v,
                 DataUsePurpose::new(
-                    r"When operators list **deletion runs for a schema**, we **query those control rows** so recent teardown history for that table can be shown. Platform admin tooling uses this listing.",
+                r"On a **schema's page**, we **list recent deletion runs** for that table, with their status and **who asked**, as its deletion history. You only see the runs you asked for, unless you are a platform admin.",
+                file!(),
+                line!(),
+            ),
+            )
+            .await
+    }
+
+    /// Count the caller-visible runs requested by `requested_by` (an actor JSON string) that
+    /// are still `queued`, `scanning` or `processing`.
+    ///
+    /// Runs the caller can't read are not counted, so a member asking about anyone but
+    /// themselves gets `0`.
+    ///
+    /// # Errors
+    ///
+    /// Backend or policy evaluation errors.
+    pub async fn count_active_runs_for_requester(requested_by: &str, v: &Valence) -> Result<u64> {
+        let rows: Vec<Value> = QueryCore::new(RUN_TABLE.to_string())
+            .where_string(
+                "requested_by".to_string(),
+                StringPredicate::Equals(requested_by.to_string()),
+            )
+            .execute(
+                v,
+                DataUsePurpose::new(
+                    r"On the **dashboard**, we **count your deletion runs that are still in progress** so the active deletions tile shows how many are waiting. Only the count is shown.",
                     file!(),
                     line!(),
                 ),
             )
-            .await
-            .map_err(|e| Error::database(e.to_string()))
-    }
-
-    /// Count in-flight runs requested by the given actor JSON (`requested_by` field).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the requested operation cannot be completed.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "backend count values may be represented as floating-point JSON"
-    )]
-    pub async fn count_active_runs_for_requester(requested_by: &str, v: &Valence) -> Result<u64> {
-        let sys = system_valence(v);
-        let backend = sys.backend_for_table("valence_deletion_run")?;
-        let compiled = crate::compiled_query_factory::count_active_deletion_runs_for_requester(
-            backend.engine_id(),
-            requested_by,
-        )?;
-        let rows = backend
-            .execute_compiled_query(&compiled)
-            .await
-            .map_err(|e| Error::database(e.to_string()))?;
-        Ok(rows
-            .first()
-            .and_then(|row| {
-                row.as_u64()
-                    .or_else(|| row.as_i64().map(|n| n as u64))
-                    .or_else(|| row.as_f64().map(|f| f as u64))
-                    .or_else(|| {
-                        row.get("n")
-                            .or_else(|| row.get("count"))
-                            .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
-                    })
+            .await?;
+        let active = rows
+            .iter()
+            .filter(|row| {
+                row.get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| ACTIVE_STATUSES.contains(&status))
             })
-            .unwrap_or(0))
+            .count();
+        Ok(u64::try_from(active).unwrap_or(u64::MAX))
     }
 
-    /// Paged listing for admin UI (newest first).
+    /// Runs the caller can read, newest first (at most `limit`).
     ///
     /// # Errors
     ///
-    /// Returns an error when the requested operation cannot be completed.
+    /// Backend or policy evaluation errors.
     pub async fn list_runs_recent(limit: u32, v: &Valence) -> Result<Vec<Value>> {
-        let sys = system_valence(v);
-        QueryCore::new("valence_deletion_run".to_string())
+        QueryCore::new(RUN_TABLE.to_string())
             .order_by("requested_at".to_string(), SortDirection::Desc)
             .limit(limit)
             .execute(
-                &sys,
+                v,
                 DataUsePurpose::new(
-                    r"When operators browse **recent deletion runs**, we **query those control rows** so a paged newest-first history can be shown on the admin surface. Platform admin tooling uses this listing.",
-                    file!(),
-                    line!(),
-                ),
+                r"On the **deletion runs** page, we **list recent deletion runs** newest first, with their status, target record and **who asked**. Members see the runs they asked for; platform admins see every run.",
+                file!(),
+                line!(),
+            ),
             )
             .await
+    }
+
+    /// Check the create policy for `row`, then insert it. `purpose` declares the call site's
+    /// data use for the catalog; the backend write itself takes none.
+    async fn create_record(
+        schema: &'static SchemaMetadata,
+        row: Value,
+        v: &Valence,
+        purpose: DataUsePurpose,
+    ) -> Result<()> {
+        let _ = purpose;
+        PrivacyEvaluator::check_entity_access(schema, PrivacyOperation::Create, &row, v).await?;
+        v.backend_for_table(RUN_TABLE)?
+            .create_record(RUN_TABLE, row)
+            .await
             .map_err(|e| Error::database(e.to_string()))
+            .map(|_| ())
+    }
+
+    /// Merge `patch` into a run whose update the caller already passed. `purpose` declares the
+    /// call site's data use for the catalog.
+    async fn merge_record(
+        run_id: &str,
+        patch: Value,
+        v: &Valence,
+        purpose: DataUsePurpose,
+    ) -> Result<()> {
+        let _ = purpose;
+        v.backend_for_table(RUN_TABLE)?
+            .merge_record(RUN_TABLE, run_id, patch)
+            .await
+            .map_err(|e| Error::database(e.to_string()))
+            .map(|_| ())
     }
 }

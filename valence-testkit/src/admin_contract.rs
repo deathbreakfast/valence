@@ -86,6 +86,7 @@ fn authenticated_only_schema() -> &'static SchemaMetadata {
 pub async fn run_admin_contract(backend: Arc<dyn DatabaseBackend>) -> Result<()> {
     let _harness_guard = lock_harness().await;
     let dispatched = reset_deletion_capture();
+    valence_core::deletion::register_deletion_run_schema_for_tests();
 
     let v = Valence::builder()
         .add_backend("default", Arc::clone(&backend))

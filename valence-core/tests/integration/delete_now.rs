@@ -1126,6 +1126,7 @@ async fn queued_delete_without_dispatcher_leaves_row_visible() {
     );
 
     register_noop_deletion_dispatcher_for_tests();
+    valence_core::deletion::register_deletion_run_schema_for_tests();
     let run_id = queue_delete_entity_returning_run_id("dn_pending_q", "nodisp", &v)
         .await
         .expect("queued delete with dispatcher");

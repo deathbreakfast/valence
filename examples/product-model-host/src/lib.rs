@@ -112,6 +112,8 @@ mod tests {
 
         // Step 5 — Delete enqueues a DeletionRequest (on_delete: Cascade in schema); capture via dispatcher hook.
         let captured = capture_dispatcher();
+        // Queued deletes record a run; valence-platform registers its schema on real hosts.
+        valence::deletion::register_deletion_run_schema_for_tests();
         Project::delete(
             project_id,
             &valence,

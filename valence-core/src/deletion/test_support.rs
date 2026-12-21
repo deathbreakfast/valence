@@ -63,7 +63,7 @@ const INTEGER_FIELDS: &[&str] = &["total_steps", "completed_steps", "failed_step
 ///
 /// Queued deletes write a run through [`DeletionService`](super::DeletionService), which
 /// refuses with `NotFound` while no run schema is registered. Hosts get the schema from
-/// valence-platform; call this in tests and examples that run without it. Calling it again
+/// the host platform crate; call this in tests and examples that run without it. Calling it again
 /// re-registers the same overlay.
 #[doc(hidden)]
 pub fn register_deletion_run_schema_for_tests() {

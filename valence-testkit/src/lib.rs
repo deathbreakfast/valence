@@ -34,6 +34,7 @@ mod batch_contract;
 mod bootstrap;
 mod cas_contract;
 mod catalog;
+mod count_guard_contract;
 mod delete_now;
 mod deletion_capture;
 mod deletion_contract;
@@ -61,6 +62,7 @@ pub use catalog::{
     catalog_for_storage, e2e_storage_backends, embedded_catalog, run_catalog_entry, CatalogEntry,
     PathKind,
 };
+pub use count_guard_contract::{run_require_count_contract, run_require_count_race_contract};
 pub use delete_now::{
     run_delete_now_cascade, run_delete_now_cross_engine_partial_retry,
     run_delete_now_partial_retry_for_storage, run_delete_now_privacy_deny, run_delete_now_restrict,

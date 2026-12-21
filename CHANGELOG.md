@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Count guards in batches. `WriteOp::RequireCount { table, filter, at_least }` fails the whole
+  batch with the new `Error::PreconditionFailed` unless at least `at_least` rows match every
+  field in `filter`; `ModelBatch::require_at_least::<M>(filter, n)` queues one. Two batches
+  guarding the same rows can't both pass: mem counts under its write lock, SQLite batches now
+  open with `BEGIN IMMEDIATE`, and Postgres locks the counted rows `FOR UPDATE` in id order.
+  `ModelBatch::delete_now::<M>(id, purpose)` runs `Model::delete_now`'s Delete privacy and
+  `Restrict` checks over the deletion graph when queued, deletes and clears the graph's rows
+  inside the batch, and unlinks its many-to-many edges after commit. Together they make a
+  "last lead can't leave" check atomic. `valence-testkit` gains `run_require_count_contract`
+  and `run_require_count_race_contract`. **Breaking for exhaustive matches on `WriteOp` and
+  `Error`:** add arms for `RequireCount` and `PreconditionFailed`.
 - Guarded rows in `ModelBatch`. Generated models get `batch_update_if(id, data, field,
   expected, batch, purpose)`, which runs `update_if`'s privacy checks when the row is queued
   and adds a `WriteOp::CompareAndMerge`. At commit a stale guard fails the whole batch with

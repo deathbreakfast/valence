@@ -105,6 +105,26 @@ pub enum WriteOp {
         /// Partial JSON object.
         patch: serde_json::Value,
     },
+    /// A guard that writes nothing: the whole batch fails with [`Error::PreconditionFailed`]
+    /// unless at least `at_least` rows of `table` match every `(field, value)` pair in
+    /// `filter` (`null` also matches a missing field). Returns `Value::Null`.
+    ///
+    /// The guard counts rows as they stand at its place in the batch, so writes queued
+    /// before it are included. Put it before the writes it protects to check the state the
+    /// batch starts from. It counts stored rows with no read privacy; it only tells the
+    /// caller whether the threshold held.
+    ///
+    /// Only an "at least" bound is offered: rows another writer inserts can only raise the
+    /// count, so backends hold it by locking the rows they counted (SQLite takes the write
+    /// lock when the batch begins, Postgres locks the matching rows `FOR UPDATE`).
+    RequireCount {
+        /// Table whose rows are counted.
+        table: String,
+        /// Field equalities every counted row must satisfy (all of them).
+        filter: Vec<(String, serde_json::Value)>,
+        /// Fewest matching rows for the batch to go ahead.
+        at_least: u64,
+    },
 }
 
 impl WriteOp {
@@ -117,7 +137,8 @@ impl WriteOp {
             | Self::Merge { table, .. }
             | Self::Upsert { table, .. }
             | Self::Delete { table, .. }
-            | Self::CompareAndMerge { table, .. } => table,
+            | Self::CompareAndMerge { table, .. }
+            | Self::RequireCount { table, .. } => table,
         }
     }
 }

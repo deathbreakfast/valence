@@ -595,6 +595,10 @@
 //!
 //! - **Queued** — [`Model::delete`] / [`queue_delete_entity`] authorize the DAG, mark
 //!   `pending_deletion`, and dispatch a durable run. Use this for large or retry-heavy graphs.
+//!   The run row is written and read as the requesting actor through
+//!   [`DeletionService`], so the host platform's
+//!   `valence_deletion_run` policies decide who can follow it (typically the requester and
+//!   platform admins).
 //! - **Now** — [`Model::delete_now`] / [`delete_entity_now`] authorize and physically apply the
 //!   DAG in the current future. Use this for bounded request work (for example a secret with a
 //!   handful of versions). Cross-backend deletes are sequential and not transactional; retry is

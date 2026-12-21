@@ -247,6 +247,7 @@ pub async fn run_model_contract(backend: Arc<dyn DatabaseBackend>) -> Result<()>
     let _harness_guard = lock_harness().await;
     // Legacy two-trip get avoids adapter stubs that do not implement ownership bundle queries.
     std::env::set_var("VALENCE_OWNERSHIP_UNIFIED_FETCH", "0");
+    valence_core::deletion::register_deletion_run_schema_for_tests();
 
     let valence = Valence::builder()
         .add_backend("default", Arc::clone(&backend))

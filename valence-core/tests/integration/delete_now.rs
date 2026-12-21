@@ -85,6 +85,7 @@ fn schema_with_policies(
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -155,6 +156,8 @@ fn ensure_dn_schemas() {
         "dn_peer",
         "dn_priv_p",
         "dn_priv_c",
+        "dn_once_p",
+        "dn_once_c",
         "dn_secret",
         "dn_restrict_p",
         "dn_restrict_c",
@@ -343,6 +346,34 @@ valence_core::inventory::submit! {
         )
     })
 }
+static DN_ONCE_CHECKS: AtomicUsize = AtomicUsize::new(0);
+
+fn dn_once_check(_record: &serde_json::Value, _viewer: &Actor) -> bool {
+    DN_ONCE_CHECKS.fetch_add(1, Ordering::SeqCst);
+    true
+}
+
+static DN_ONCE_RULE: PrivacyRule = PrivacyRule {
+    name: "DN_ONCE",
+    description: None,
+    check: dn_once_check,
+};
+
+valence_core::inventory::submit! {
+    valence_core::schema::SchemaMetadataInit(|| {
+        schema_with_policies(
+            "dn_once_p",
+            vec![has_many("kids", "dn_once_p", "dn_once_c", "parent_id", "Cascade")],
+            &DN_ONCE_RULE,
+            "DN_ONCE",
+            None,
+        )
+    })
+}
+valence_core::inventory::submit! {
+    valence_core::schema::SchemaMetadataInit(|| public_delete_schema("dn_once_c", vec![]))
+}
+
 valence_core::inventory::submit! {
     valence_core::schema::SchemaMetadataInit(|| {
         schema_with_policies("dn_priv_c", vec![], &SYSTEM_ONLY, "SYSTEM_ONLY", None)
@@ -489,6 +520,54 @@ async fn delete_now_cascades_children_and_removes_root() {
         .await
         .unwrap()
         .is_some());
+}
+
+/// Children apply first, so a root's Delete policy must run once, against the
+/// pre-delete state in `prepare_deletion`, and not again after its cascade.
+#[tokio::test]
+async fn delete_now_checks_root_delete_once_before_its_cascade() {
+    ensure_dn_schemas();
+    let (v, backend) = mem_valence(Actor::User {
+        user_id: "u1".into(),
+    });
+    backend
+        .create_record("dn_once_p", json!({"id": "p1"}))
+        .await
+        .unwrap();
+    backend
+        .create_record(
+            "dn_once_c",
+            json!({"id": "c1", "parent_id": "dn_once_p:p1"}),
+        )
+        .await
+        .unwrap();
+    // The checks the up-front authorization makes on its own.
+    DN_ONCE_CHECKS.store(0, Ordering::SeqCst);
+    let prepared = prepare_deletion("dn_once_p", "p1", DeletionMode::Now, &v)
+        .await
+        .unwrap();
+    assert!(matches!(prepared, PreparedDeletion::Ready { .. }));
+    let prepare_checks = DN_ONCE_CHECKS.load(Ordering::SeqCst);
+    assert!(prepare_checks >= 1, "prepare checks the root");
+
+    DN_ONCE_CHECKS.store(0, Ordering::SeqCst);
+    delete_entity_now("dn_once_p", "p1", &v).await.unwrap();
+
+    assert_eq!(
+        DN_ONCE_CHECKS.load(Ordering::SeqCst),
+        prepare_checks,
+        "applying the DAG adds no Delete check after the cascade"
+    );
+    assert!(backend
+        .get_record("dn_once_p", "p1")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(backend
+        .get_record("dn_once_c", "c1")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]

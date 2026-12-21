@@ -12,7 +12,9 @@ impl QueryCore {
             WhereClause::DateTime(field, pred) => {
                 Ok(Self::datetime_clause_sql(field, pred, param_counter))
             }
-            WhereClause::Record(field, pred) => Ok(Self::record_clause_sql(field, pred, param_counter)),
+            WhereClause::Record(field, pred) => {
+                Ok(Self::record_clause_sql(field, pred, table, param_counter))
+            }
             WhereClause::Null(field, pred) => Ok((Self::null_clause_sql(field, *pred), Vec::new())),
             WhereClause::ConnectionExists {
                 from_field,
@@ -56,6 +58,18 @@ impl QueryCore {
                 ))
             }
             WhereClause::Hop(hop) => Self::hop_clause_sql(hop, param_counter),
+            WhereClause::AnyOf(groups) => {
+                let mut terms = Vec::with_capacity(groups.len());
+                let mut params = Vec::new();
+                for group in groups {
+                    super::any_of::check_group(group)?;
+                    let (conditions, mut group_params) =
+                        Self::clauses_to_conditions(group, table, param_counter)?;
+                    params.append(&mut group_params);
+                    terms.push(super::any_of::join_group(&conditions));
+                }
+                Ok((super::any_of::join_terms(&terms, "false"), params))
+            }
         }
     }
 

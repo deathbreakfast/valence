@@ -9,6 +9,7 @@ use syn::{
 
 use super::connections::{parse_connections, ConnectionsConfig, ParsedConnection};
 use super::fields::{parse_fields, FieldsConfig, ParsedField};
+use super::indexes::{lower_indexes, IndexesConfig, ParsedIndex};
 use super::ownership::{parse_ownership_block, OwnershipConfigBlock, ParsedOwnershipConfig};
 use super::privacy::{parse_policies_config, ParsedPolicies, PoliciesConfig, PrivacyConfig};
 use super::spectra_export::{parse_export_block, ParsedSpectraExportConfig, SpectraExportConfig};
@@ -48,6 +49,8 @@ pub struct ParsedSchema {
     pub traits: Vec<String>,
     /// `retired_fields: ["old"]` — live columns the schema no longer declares.
     pub retired_fields: Vec<String>,
+    /// `indexes: [...]` — composite, DESC, `lower()` and trigram table indexes.
+    pub indexes: Vec<ParsedIndex>,
     pub ownership: Option<ParsedOwnershipConfig>,
 }
 
@@ -90,6 +93,8 @@ pub enum SchemaItem {
     Traits(TraitsConfig),
     /// `retired_fields: ["old_column"]` — columns kept in storage but no longer declared.
     RetiredFields(RetiredFieldsConfig),
+    /// `indexes: [name: { columns: [...] }]` — table indexes.
+    Indexes(IndexesConfig),
     Database(DatabaseConfig),
     Ownership(OwnershipConfigBlock),
 }
@@ -148,6 +153,7 @@ impl Parse for SchemaItem {
             "composite_key" => Ok(SchemaItem::CompositeKey(input.parse()?)),
             "traits" => Ok(SchemaItem::Traits(input.parse()?)),
             "retired_fields" => Ok(SchemaItem::RetiredFields(input.parse()?)),
+            "indexes" => Ok(SchemaItem::Indexes(input.parse()?)),
             "database" => Ok(SchemaItem::Database(input.parse()?)),
             "ownership" => Ok(SchemaItem::Ownership(input.parse()?)),
             _ => Err(syn::Error::new(
@@ -314,6 +320,7 @@ impl SchemaSpec {
         let mut composite_key = Vec::new();
         let mut traits = Vec::new();
         let mut retired: Option<&RetiredFieldsConfig> = None;
+        let mut indexes_cfg: Option<&IndexesConfig> = None;
         let mut database = None;
         let mut ownership: Option<ParsedOwnershipConfig> = None;
 
@@ -378,6 +385,15 @@ impl SchemaSpec {
                     }
                     retired = Some(r);
                 }
+                SchemaItem::Indexes(cfg) => {
+                    if indexes_cfg.is_some() {
+                        return Err(syn::Error::new(
+                            self.name.span(),
+                            "duplicate `indexes:` in valence_schema!",
+                        ));
+                    }
+                    indexes_cfg = Some(cfg);
+                }
                 SchemaItem::Privacy(_) => {}
                 SchemaItem::Connections(c) => connections = parse_connections(c)?,
                 SchemaItem::Database(d) => {
@@ -427,6 +443,16 @@ impl SchemaSpec {
             None => Vec::new(),
         };
 
+        let indexes = match indexes_cfg {
+            Some(cfg) => {
+                // Trait fields are merged by codegen, so a schema with traits defers the
+                // field-name check to the merge.
+                let names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                lower_indexes(cfg, traits.is_empty().then_some(names.as_slice()))?
+            }
+            None => Vec::new(),
+        };
+
         Ok(ParsedSchema {
             table_name,
             version,
@@ -445,6 +471,7 @@ impl SchemaSpec {
             composite_key,
             traits,
             retired_fields,
+            indexes,
             ownership,
         })
     }

@@ -41,6 +41,7 @@ fn base_schema(name: &str, policies: SchemaPolicies, fields: Vec<SchemaField>) -
         iters: Vec::new(),
         composite_key: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         traits: Vec::new(),
         ttl: None,
         partition_export: None,
@@ -61,41 +62,11 @@ fn meta(schema: &'static Schema) -> &'static SchemaMetadata {
 }
 
 fn id_field() -> SchemaField {
-    SchemaField {
-        name: "id".to_string(),
-        field_type: "string".to_string(),
-        primary: true,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("id", "string").primary()
 }
 
 fn user_field() -> SchemaField {
-    SchemaField {
-        name: "user".to_string(),
-        field_type: "string".to_string(),
-        primary: false,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("user", "string")
 }
 
 fn allow_rule(name: &str, eval: &'static valence_core::privacy::PrivacyRule) -> SchemaPolicyRule {

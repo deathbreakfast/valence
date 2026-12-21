@@ -68,22 +68,10 @@ fn allow(rules: &[&'static PrivacyRule]) -> Option<SchemaPolicyRules> {
 }
 
 fn field(name: &str, primary: bool) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: "string".to_string(),
-        primary,
-        nullable: !primary,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    let mut f = SchemaField::new(name, "string");
+    f.primary = primary;
+    f.nullable = !primary;
+    f
 }
 
 fn run_schema() -> &'static SchemaMetadata {
@@ -124,6 +112,7 @@ fn run_schema() -> &'static SchemaMetadata {
             side_effects: Vec::new(),
             iters: Vec::new(),
             composite_key: Vec::new(),
+            indexes: Vec::new(),
             traits: Vec::new(),
             retired_fields: Vec::new(),
             ttl: None,

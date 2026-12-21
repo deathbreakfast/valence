@@ -436,6 +436,112 @@ impl DatabaseBackend for RedisBackend {
             .ok_or_else(|| Error::NotFound(format!("{table}:{id}")))
     }
 
+    async fn compare_and_merge_record(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        expected: &Value,
+        patch: Value,
+    ) -> Result<Value> {
+        Self::assert_safe_table(table)?;
+        if field == "id" {
+            return Err(Error::Validation(format!(
+                "{table}.id can't guard a compare-and-set"
+            )));
+        }
+        let patch_obj = patch.as_object().cloned().unwrap_or_default();
+        let doc_key = self.keys.doc(table, id);
+        let mut conn = self.conn.clone();
+
+        // Unique values the patch moves: claim the new ones before the write so a clash
+        // fails up front, then release the old ones (on success) or the new ones (on a
+        // failed guard).
+        let mut moved = Vec::new();
+        for ufield in self.unique_fields(table).await? {
+            let Some(new) = patch_obj.get(&ufield) else {
+                continue;
+            };
+            let old_raw: Option<String> =
+                conn.hget(&doc_key, &ufield).await.map_err(Self::map_err)?;
+            let old = old_raw.map(|raw| serde_json::from_str(&raw).unwrap_or(Value::String(raw)));
+            if old.as_ref() != Some(new) {
+                moved.push((ufield, old, new.clone()));
+            }
+        }
+        self.claim_unique_fields(table, id, &patch, Some(id))
+            .await?;
+
+        // Guard and sparse write in one script, so no writer can slip between them.
+        // Returns 0 when the row is gone, 1 when the guard fails, 2 after writing.
+        const SCRIPT: &str = r"
+            if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+            local cur = redis.call('HGET', KEYS[1], ARGV[1])
+            if ARGV[3] == '1' then
+                if cur then return 1 end
+            elseif cur ~= ARGV[2] then
+                return 1
+            end
+            local i = 5
+            for _ = 1, tonumber(ARGV[4]) do
+                redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
+                i = i + 2
+            end
+            while i <= #ARGV do
+                redis.call('HDEL', KEYS[1], ARGV[i])
+                i = i + 1
+            end
+            return 2
+        ";
+        let mut sets = Vec::new();
+        let mut dels = Vec::new();
+        for (k, v) in &patch_obj {
+            if k == "id" {
+                continue;
+            }
+            if v.is_null() {
+                dels.push(k.clone());
+            } else {
+                sets.push((k.clone(), serde_json::to_string(v).map_err(Error::from)?));
+            }
+        }
+        let mut cmd = redis::cmd("EVAL");
+        cmd.arg(SCRIPT)
+            .arg(1)
+            .arg(&doc_key)
+            .arg(field)
+            .arg(serde_json::to_string(expected).map_err(Error::from)?)
+            .arg(if expected.is_null() { "1" } else { "0" })
+            .arg(sets.len());
+        for (k, v) in &sets {
+            cmd.arg(k).arg(v);
+        }
+        for k in &dels {
+            cmd.arg(k);
+        }
+        // A failed EVAL wrote nothing, so it releases the new claims like a failed guard.
+        let outcome: Result<i64> = cmd.query_async(&mut conn).await.map_err(Self::map_err);
+
+        let applied = matches!(outcome, Ok(2));
+        for (ufield, old, new) in &moved {
+            let stale = if applied { old.as_ref() } else { Some(new) };
+            if let Some(s) = stale.and_then(Value::as_str) {
+                let key = self.keys.uniq(table, ufield, s);
+                let _: () = conn.del(&key).await.map_err(Self::map_err)?;
+            }
+        }
+        match outcome? {
+            0 => Err(Error::NotFound(format!("{table}:{id}"))),
+            1 => Err(Error::Conflict(format!(
+                "{table}:{id}: {field} changed since it was read"
+            ))),
+            _ => self
+                .get_record(table, id)
+                .await?
+                .ok_or_else(|| Error::NotFound(format!("{table}:{id}"))),
+        }
+    }
+
     async fn upsert_record(&self, table: &str, id: &str, content: Value) -> Result<Value> {
         if self.get_record(table, id).await?.is_some() {
             self.update_record(table, id, content).await

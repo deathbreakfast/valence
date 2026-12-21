@@ -43,6 +43,7 @@ fn base_schema(name: &str, policies: SchemaPolicies, fields: Vec<SchemaField>) -
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -62,63 +63,18 @@ fn meta(schema: &'static Schema) -> &'static SchemaMetadata {
 }
 
 fn id_field() -> SchemaField {
-    SchemaField {
-        name: "id".to_string(),
-        field_type: "string".to_string(),
-        primary: true,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("id", "string").primary()
 }
 
 fn user_field() -> SchemaField {
-    SchemaField {
-        name: "user".to_string(),
-        field_type: "string".to_string(),
-        primary: false,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("user", "string")
 }
 
 fn source_field(parent_table: &str) -> SchemaField {
-    SchemaField {
-        name: "source".to_string(),
-        field_type: format!("Record({parent_table})"),
-        primary: false,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: Some(ForeignKeyRef {
-            ref_table: parent_table.to_string(),
-            field: "id".to_string(),
-        }),
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("source", format!("Record({parent_table})")).fk(ForeignKeyRef {
+        ref_table: parent_table.to_string(),
+        field: "id".to_string(),
+    })
 }
 
 fn allow_rule(name: &str, eval: &'static valence_core::privacy::PrivacyRule) -> SchemaPolicyRule {
@@ -205,6 +161,7 @@ fn history_defer_schema(table: &str, parent_table: &str) -> &'static SchemaMetad
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -498,6 +455,7 @@ async fn defer_cycle_denies_sad() {
         composite_key: vec![],
         traits: vec![],
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -548,6 +506,7 @@ async fn defer_cycle_denies_sad() {
         composite_key: vec![],
         traits: vec![],
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -1025,6 +984,7 @@ async fn validate_unknown_edge_errors() {
         composite_key: vec![],
         traits: vec![],
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,
@@ -1208,8 +1168,8 @@ async fn defer_system_parent_fetch_does_not_elevate_viewer() {
     );
 }
 
-/// `get_record_json` evaluates Read for the calling actor (through `defer_to_edge`
-/// for the satellite), while `get_stored_record_json` stays a storage read.
+/// `get_record_json` and `get_id_only` evaluate Read for the calling actor (through
+/// `defer_to_edge` for the satellite), while `get_stored_record_json` stays a storage read.
 #[tokio::test]
 async fn get_record_json_enforces_read_for_the_caller() {
     let parent = parent_owner_schema("defer_grj_parent");
@@ -1268,6 +1228,28 @@ async fn get_record_json_enforces_read_for_the_caller() {
                 .unwrap()
                 .is_some(),
             "storage read of {table} ignores privacy"
+        );
+        assert_eq!(
+            QueryCore::get_id_only(table, id, &alice, purpose())
+                .await
+                .unwrap()
+                .map(|r| r.id),
+            Some(id.to_string()),
+            "owner sees the id in {table}"
+        );
+        assert!(
+            QueryCore::get_id_only(table, id, &bob, purpose())
+                .await
+                .unwrap()
+                .is_none(),
+            "stranger can't probe for the id in {table}"
+        );
+        assert!(
+            QueryCore::get_id_only(table, "missing", &alice, purpose())
+                .await
+                .unwrap()
+                .is_none(),
+            "missing id in {table} returns None"
         );
     }
 }

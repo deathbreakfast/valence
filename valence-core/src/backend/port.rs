@@ -90,6 +90,41 @@ pub enum WriteOp {
         /// Primary key of the row to delete.
         id: String,
     },
+    /// Same as [`DatabaseBackend::compare_and_merge_record`]: a guarded patch. When the row
+    /// is gone ([`Error::NotFound`]) or `field` no longer equals `expected`
+    /// ([`Error::Conflict`]), the whole batch fails and nothing is written.
+    CompareAndMerge {
+        /// Target table.
+        table: String,
+        /// Primary key of the row to patch.
+        id: String,
+        /// Field whose stored value guards the write.
+        field: String,
+        /// Value `field` must still hold (`null` also matches a missing field).
+        expected: serde_json::Value,
+        /// Partial JSON object.
+        patch: serde_json::Value,
+    },
+    /// A guard that writes nothing: the whole batch fails with [`Error::PreconditionFailed`]
+    /// unless at least `at_least` rows of `table` match every `(field, value)` pair in
+    /// `filter` (`null` also matches a missing field). Returns `Value::Null`.
+    ///
+    /// The guard counts rows as they stand at its place in the batch, so writes queued
+    /// before it are included. Put it before the writes it protects to check the state the
+    /// batch starts from. It counts stored rows with no read privacy; it only tells the
+    /// caller whether the threshold held.
+    ///
+    /// Only an "at least" bound is offered: rows another writer inserts can only raise the
+    /// count, so backends hold it by locking the rows they counted (SQLite takes the write
+    /// lock when the batch begins, Postgres locks the matching rows `FOR UPDATE`).
+    RequireCount {
+        /// Table whose rows are counted.
+        table: String,
+        /// Field equalities every counted row must satisfy (all of them).
+        filter: Vec<(String, serde_json::Value)>,
+        /// Fewest matching rows for the batch to go ahead.
+        at_least: u64,
+    },
 }
 
 impl WriteOp {
@@ -101,7 +136,9 @@ impl WriteOp {
             | Self::Update { table, .. }
             | Self::Merge { table, .. }
             | Self::Upsert { table, .. }
-            | Self::Delete { table, .. } => table,
+            | Self::Delete { table, .. }
+            | Self::CompareAndMerge { table, .. }
+            | Self::RequireCount { table, .. } => table,
         }
     }
 }
@@ -276,6 +313,29 @@ pub trait DatabaseBackend: Send + Sync + std::fmt::Debug + 'static {
         Err(Error::Internal(
             "merge_record is not supported by this database backend".into(),
         ))
+    }
+
+    /// Patch a record only when its stored `field` still equals `expected` (compare-and-set).
+    ///
+    /// A field missing from the stored row compares as `null`. The check and the write are one
+    /// atomic step on the engine, so two writers that read the same value can't both win.
+    ///
+    /// **Contract:** returns the patched row. Returns [`Error::NotFound`] when the row is absent
+    /// and [`Error::Conflict`] when `field` holds another value, writing nothing in either case.
+    /// Default returns `Error::Internal`; every bundled backend overrides it.
+    async fn compare_and_merge_record(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        expected: &serde_json::Value,
+        patch: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let _ = (table, id, field, expected, patch);
+        Err(Error::Internal(format!(
+            "compare_and_merge_record not supported for {}",
+            self.engine_id()
+        )))
     }
 
     /// Create or replace a record by explicit id.

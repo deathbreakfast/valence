@@ -7,6 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Count guards in batches. `WriteOp::RequireCount { table, filter, at_least }` fails the whole
+  batch with the new `Error::PreconditionFailed` unless at least `at_least` rows match every
+  field in `filter`; `ModelBatch::require_at_least::<M>(filter, n)` queues one. Two batches
+  guarding the same rows can't both pass: mem counts under its write lock, SQLite batches now
+  open with `BEGIN IMMEDIATE`, and Postgres locks the counted rows `FOR UPDATE` in id order.
+  `ModelBatch::delete_now::<M>(id, purpose)` runs `Model::delete_now`'s Delete privacy and
+  `Restrict` checks over the deletion graph when queued, deletes and clears the graph's rows
+  inside the batch, and unlinks its many-to-many edges after commit. Together they make a
+  "last lead can't leave" check atomic. `valence-testkit` gains `run_require_count_contract`
+  and `run_require_count_race_contract`. **Breaking for exhaustive matches on `WriteOp` and
+  `Error`:** add arms for `RequireCount` and `PreconditionFailed`.
+- Guarded rows in `ModelBatch`. Generated models get `batch_update_if(id, data, field,
+  expected, batch, purpose)`, which runs `update_if`'s privacy checks when the row is queued
+  and adds a `WriteOp::CompareAndMerge`. At commit a stale guard fails the whole batch with
+  `Error::Conflict` and nothing is written. mem, SQLite and Postgres apply the new op inside
+  their batch. **Breaking for exhaustive matches on `WriteOp`:** add an arm for
+  `CompareAndMerge`.
+- `DatabaseBackend::compare_and_merge_record` on Postgres (`IS NOT DISTINCT FROM` guard in
+  one `UPDATE`, typed tables only, like SQLite), MongoDB (filtered `find_one_and_update`), Redis
+  (guard and sparse write in one Lua script), SurrealDB (`UPDATE … WHERE`) and IndraDB (read,
+  compare and write under a backend-local lock). `valence-testkit` gains
+  `run_compare_and_merge_contract`.
+- Keyset paging. `StringPredicate` gains `GreaterThan`, `GreaterThanOrEqual` and
+  `LessThanOrEqual`, and `RecordPredicate` gains `GreaterThan` and `LessThan`; on the `id` field
+  they compare the bare id. `QueryCore::where_any` adds one `(a AND b) OR (c)` term next to the
+  query's other filters (`union_with` ORs whole queries), and `QueryCore::after(field, value,
+  last_id, direction)` builds the `(field > x) OR (field = x AND id > y)` cursor from a
+  `KeysetValue`. Model and trait query builders get `after_<field>` for integer, string, enum,
+  datetime and record fields, plus `where_id`; model builders also get `where_any`.
+- `QueryCore::count_values(group_by, ..)` counts readable rows, optionally grouped, with the
+  same windowed read and privacy filters as `sum_values`. Model query builders get `count` and
+  `count_by`.
+- `indexes:` block on `valence_schema!` and `valence_trait_schema!`:
+  `name: { columns: [a, lower(b), c desc], method: trigram }`. Implementors inherit a trait's
+  indexes through codegen, and the model's own index wins on a name clash. SQLite and Postgres
+  typed-table sync create them as `valence_ix_<table>_<name>`. A trigram index is a Postgres
+  `pg_trgm` GIN index, created only when the extension is installed and skipped on SQLite. They
+  land in the new `Schema::indexes` (`SchemaIndex`). **Breaking for hand-built metadata:** code
+  that builds a `Schema` literal now needs `indexes: Vec::new()`.
+- `QueryCore::sum_values` and `QueryCore::count_values` run as one `SELECT … GROUP BY` on
+  SQLite and Postgres when the table's Read policy can be stated in SQL, instead of loading
+  every row in 1,000-row windows. Pushdown applies when every Read rule (the schema's and its
+  traits') has a row filter, the read doesn't defer to an edge, the summed and grouped fields
+  have no field read policy, and the query has no connection or hop filters. Rows pending
+  deletion are summed by id and subtracted. In every other case, and on every other backend,
+  rows still load and get checked one by one. Both paths return the same groups in the same
+  order.
+- `PolicyEvaluator::read_row_filter(actor)` restates a rule as a `RowFilter` (`True`,
+  `False`, `OwnedBy { field, user_id }`, `Not`, `And`, `Or`). It returns `None` by default.
+  `PrivacyRule` returns a filter for the built-in `PUBLIC_READ`, `AUTHENTICATED`,
+  `SYSTEM_ONLY`, `BLOCK_ALL`, `OWNER_BY_USER_FIELD` and `OWNER_BY_ID` rules.
+  `PrivacyEvaluator::entity_read_row_filter(schema, actor)` composes a whole Read policy.
+  `PrivacyRule` keeps its fields, so hand-written rules still compile; they just keep
+  loading rows.
+- `OwnershipService::pending_deletion_bare_ids_for_model` lists every pending-deletion id of
+  a model in one ownership-table query.
+- `personal: true` field attribute in `valence_schema!` and `valence_trait_schema!` marks a field as
+  personal data. It lands in `SchemaField::personal`, and `Schema::personal_fields()` lists those
+  fields so the Data uses pages can show them. The legacy `gdpr_compliant` key still parses and
+  still does nothing. **Breaking for hand-built metadata:** `SchemaField` gained a public field, so
+  code that builds a `SchemaField` literal by hand now needs `personal: false`.
+
+### Fixed
+
+- A multi-table trait query now keeps its order inside each table's fetch and asks each table
+  for `offset + limit` rows, so an ordered page across tables is correct when it fits in one
+  backend window. Before, each table returned up to 1,000 unordered rows, which were merged
+  afterwards.
+
 ### Security
 
 - `Model::upsert` no longer treats a row the caller can't read as absent. It loads the stored
@@ -18,7 +89,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loads the parent under the viewer's own handle and evaluates the parent's policy as the
   viewer, as before.
 
+### Added
+
+- `RecordPredicate::In(Vec<RecordId>)` filters a record field by a set of ids, and
+  `QueryCore::where_id_in` (plus a generated `where_id_in` on every model query builder) does
+  the same for the primary key. A known set of rows loads in one query, and read privacy still
+  runs on each row. An empty list matches nothing. Every backend gets it: the SQL emitter ORs
+  the per-id terms into one group the in-memory row filter already reads, and the SurrealQL
+  emitter ORs its record matches.
+- `OwnershipService::list_owner_record_ids` pages the `record_id`s an owner holds in one
+  model, by ownership status, most recently saved first, with `limit` / `offset` (clamped to
+  `MAX_QUERY_LIMIT` / `MAX_QUERY_OFFSET`). It runs one indexed query on the ownership table,
+  built like the `owner_data_summary` count query
+  (`compiled_query_factory::list_ownership_record_ids_for_schema`), so a caller no longer
+  scans every readable row and checks each ownership row.
+
 ### Changed
+
+- **Breaking:** `SchemaField` is now `#[non_exhaustive]`, so a new metadata flag no
+  longer breaks code that builds one. Replace a struct literal with
+  `SchemaField::new(name, field_type)` and the chainable setters (`.primary()`,
+  `.nullable()`, `.indexed()`, `.unique()`, `.encrypted()`, `.personal()`,
+  `.default_value(..)`, `.fk(..)`, `.policies(..)` and so on). Unset flags default
+  to off. `valence_schema!` output uses the constructor.
+- `OwnershipService::ensure_active_ownership` stamps `created_at` (unix milliseconds) on
+  ownership rows. Rows written before this change have no `created_at` and sort last in
+  `list_owner_record_ids` until they are rewritten. A re-save stamps a new `created_at`.
+
+- `InMemoryBackend::define_unique_index` now succeeds and enforces the index: every write path
+  (create, update, merge, compare-and-merge, upsert and batches) checks the table's unique fields
+  under the table write lock and returns `Error::unique_violation` on a duplicate, so racing
+  writes can't both land. Before, it returned `Error::Internal`, and any `unique: true` write
+  failed on plain mem.
 
 - `QueryCore::get_record_json` now applies the table's Read policy for the calling actor. A
   row the actor can't read returns `Ok(None)`, fields hidden by their own read policy are left
@@ -33,6 +135,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AUTHENTICATED` would also open the records to every signed-in user.
 
 ### Fixed
+
+- Record ids that SurrealDB 3 quotes in backticks (hyphenated UUIDs, for one) now come back bare
+  from `extract_id_from_record_display`, `row_json::thing_to_id_only`
+  (so rows read from Surreal carry the bare id) and the Surreal backend's id helpers. Before, the backticks stayed in the id and the next lookup by it found nothing.
 
 - A bare `Model::update` (or an existing-row `upsert`) by a caller who can't read an optional
   field no longer nulls it. Fields hidden from the caller on the stored row and left unset in
@@ -61,6 +167,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Error::is_hidden_conflict()` matches the error a `unique: true` write gets when the clashing
+  row is one the caller can't read (`Error::conflict()`). Callers no longer need to compare its
+  message.
+
+- `ModelBatch` and the generated `batch_create` / `batch_update` methods write several model
+  rows all-or-nothing under the session actor. Each row passes the same privacy,
+  required-field and unique checks as `Model::create` / `Model::update` when it's queued, and
+  ownership and side effects run after the batch commits. It needs a backend with
+  `apply_batch` (mem, SQLite and Postgres).
+- Compare-and-set updates: generated `update_if(id, data, field, expected, ..)` writes only
+  while the stored `field` still equals `expected` and returns the new `Error::Conflict`
+  otherwise. It sits on the new `DatabaseBackend::compare_and_merge_record`, implemented for
+  mem, SQLite (one `UPDATE ... WHERE`) and hybrid; other backends return `Error::Internal`.
+- `QueryCore::sum_values(field, group_by, ...)` sums an integer or currency field over every
+  row the actor can read, optionally grouped by another field. It pages through the query in
+  1,000-row windows, so the total isn't capped at one window, and each row passes the same
+  read privacy as `execute`. Generated query builders get `sum_<field>()` and
+  `sum_<field>_by(group_field)` for integer and currency fields. Mixed currencies in one
+  group, non-numeric values and `i64` overflow return `Error::Validation`.
+- SQLite and Postgres implement `apply_batch` in one native transaction and report
+  `supports_transactions`. The typed-table write helpers in `valence-backend-sql` take a
+  connection (`&mut SqliteConnection` / `&mut PgConnection`) instead of a pool, so every
+  op in a batch runs on the transaction. Layout DDL a batch needs rolls back with it.
 - `ValenceBuilder::extension` and `Valence::extension` give each `Valence` a typed slot for
   host ports that privacy evaluators consult. A host can keep something like a bot gate on
   the handle instead of in a process-global, and two runtimes in one process no longer share

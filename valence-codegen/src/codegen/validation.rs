@@ -125,3 +125,19 @@ pub fn validate_connections_and_fields(schema: &Schema) -> Result<(), String> {
 
     Ok(())
 }
+
+/// Every index field must exist on the merged schema (own plus trait fields) or be `id`.
+/// The DSL checks a schema without traits on its own; this covers inherited fields.
+pub fn validate_indexes(schema: &Schema) -> Result<(), String> {
+    for index in &schema.indexes {
+        for part in &index.parts {
+            if part.field != "id" && !schema.fields.iter().any(|f| f.name == part.field) {
+                return Err(format!(
+                    "{}: index `{}` names unknown field `{}`",
+                    schema.name, index.name, part.field
+                ));
+            }
+        }
+    }
+    Ok(())
+}

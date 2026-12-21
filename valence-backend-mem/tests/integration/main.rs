@@ -5,6 +5,7 @@
 
 mod backend_contract;
 mod count_where_thing_eq;
+mod keyset_count;
 mod retired_fields_ignored;
 mod ttl_deferred_stamp;
 mod two_record_predicate;

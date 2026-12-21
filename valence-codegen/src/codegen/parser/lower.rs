@@ -63,6 +63,7 @@ pub fn lower_parsed_schema(parsed: &ParsedSchema) -> Schema {
         composite_key: parsed.composite_key.clone(),
         traits: parsed.traits.clone(),
         retired_fields: parsed.retired_fields.clone(),
+        indexes: lower_indexes(&parsed.indexes),
         ttl: parsed.ttl.as_ref().map(lower_ttl),
         partition_export: parsed.spectra_export.as_ref().map(lower_export_block),
         ownership: parsed.ownership.as_ref().map(lower_ownership),
@@ -85,7 +86,35 @@ pub fn lower_parsed_trait(parsed: &ParsedTraitSchema) -> ParsedTraitDef {
         repository: parsed.repository.clone(),
         fields,
         connections,
+        indexes: lower_indexes(&parsed.indexes),
     }
+}
+
+fn lower_indexes(indexes: &[valence_schema_dsl::ParsedIndex]) -> Vec<valence_core::SchemaIndex> {
+    indexes
+        .iter()
+        .map(|idx| valence_core::SchemaIndex {
+            name: idx.name.clone(),
+            parts: idx
+                .parts
+                .iter()
+                .map(|p| valence_core::IndexPart {
+                    field: p.field.clone(),
+                    function: match p.function.as_deref() {
+                        Some("lower") => Some(valence_core::IndexFunction::Lower),
+                        Some("upper") => Some(valence_core::IndexFunction::Upper),
+                        _ => None,
+                    },
+                    desc: p.desc,
+                })
+                .collect(),
+            method: if idx.trigram {
+                valence_core::IndexMethod::Trigram
+            } else {
+                valence_core::IndexMethod::BTree
+            },
+        })
+        .collect()
 }
 
 fn lower_ttl(ttl: &ParsedTtlPolicy) -> SchemaTtlPolicy {
@@ -167,24 +196,23 @@ fn lower_fields(fields: &[ParsedField]) -> (Vec<SchemaField>, Vec<SchemaEdge>) {
             });
         }
 
-        out_fields.push(SchemaField {
-            name: field.name.clone(),
-            field_type: field.field_type.clone(),
-            primary: field.primary_key,
-            nullable: !field.required,
-            indexed: field.indexed,
-            unique: field.unique,
-            default: field.default.clone(),
-            fk,
-            validations: field.validations.clone(),
-            // Names only (evaluators are emitted from the AST); generators use it to
-            // tell which fields a viewer may not be able to read.
-            policies: field.policies.as_ref().map(lower_policies_names_only),
-            encrypted: field.encrypted,
-            enum_variants,
-            enum_type,
-            model_path: field.model_path.clone(),
-        });
+        let mut out_field = SchemaField::new(field.name.clone(), field.field_type.clone());
+        out_field.primary = field.primary_key;
+        out_field.nullable = !field.required;
+        out_field.indexed = field.indexed;
+        out_field.unique = field.unique;
+        out_field.default = field.default.clone();
+        out_field.fk = fk;
+        out_field.validations = field.validations.clone();
+        // Names only (evaluators are emitted from the AST); generators use it to
+        // tell which fields a viewer may not be able to read.
+        out_field.policies = field.policies.as_ref().map(lower_policies_names_only);
+        out_field.encrypted = field.encrypted;
+        out_field.personal = field.personal;
+        out_field.enum_variants = enum_variants;
+        out_field.enum_type = enum_type;
+        out_field.model_path = field.model_path.clone();
+        out_fields.push(out_field);
     }
 
     (out_fields, edges)

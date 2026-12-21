@@ -3,6 +3,7 @@
 use crate::actor::Actor;
 use crate::error::Result;
 use crate::ports::actor::ActorContext;
+use crate::privacy::row_filter::RowFilter;
 use crate::privacy::types::{PrivacyOperation, PrivacyRule};
 use crate::runtime::Valence;
 use async_trait::async_trait;
@@ -33,6 +34,19 @@ pub trait PolicyEvaluator: Send + Sync + std::fmt::Debug + Any + 'static {
         Ok(true)
     }
 
+    /// This rule's Read check for `actor` restated as a [`RowFilter`], when it can be
+    /// stated exactly over stored columns.
+    ///
+    /// Aggregates such as [`crate::query::QueryCore::sum_values`] push the table's Read
+    /// policy down to SQL only when every rule in it returns `Some`; otherwise they load
+    /// rows and call [`Self::evaluate`] on each. The default is `None`.
+    ///
+    /// An implementation must accept exactly the rows `evaluate(PrivacyOperation::Read, ..)`
+    /// accepts for `actor`. A filter that admits more rows leaks them into totals.
+    fn read_row_filter(&self, _actor: &Actor) -> Option<RowFilter> {
+        None
+    }
+
     fn as_any(&self) -> &dyn Any;
 }
 
@@ -60,6 +74,12 @@ impl PolicyEvaluator for PrivacyRule {
     ) -> Result<bool> {
         let viewer = actor_from_context(actor)?;
         Ok((self.check)(record, &viewer))
+    }
+
+    /// Known for the built-in rules in [`crate::privacy_policies`]; `None` for any other
+    /// `check`.
+    fn read_row_filter(&self, actor: &Actor) -> Option<RowFilter> {
+        crate::privacy::policies::builtin_read_row_filter(self.check, actor)
     }
 
     fn as_any(&self) -> &dyn Any {

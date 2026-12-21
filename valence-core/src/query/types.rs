@@ -47,6 +47,9 @@ pub enum WhereClause {
     },
     /// A hop condition folded into where_clauses by union_with/join_with.
     Hop(HopSource),
+    /// OR of AND-groups, AND-ed with the query's other clauses as one term. Groups hold
+    /// field predicates only. See [`QueryCore::where_any`].
+    AnyOf(Vec<Vec<WhereClause>>),
 }
 
 /// Describes how a hop connects a source query to a target query.
@@ -85,6 +88,42 @@ pub struct QueryStats {
     /// without re-reading the rows before it. `None` when the table ended, and
     /// always `None` for grouped and trait-union queries, which can't resume.
     pub resume: Option<u32>,
+}
+
+/// One group of a [`QueryCore::sum_values`] result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SumGroup {
+    /// Group field value as a string (record refs as their id), or `None` for rows where
+    /// it is missing or null. Always `None` for an ungrouped sum.
+    pub key: Option<String>,
+    /// Sum of the field over the group's readable rows (minor units for currency fields).
+    pub sum: i64,
+    /// Currency of the summed values when the field is a currency field.
+    pub currency: Option<crate::currency::CurrencyCode>,
+    /// Readable rows that contributed a value.
+    pub rows: u64,
+}
+
+/// One group of a [`QueryCore::count_values`] result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CountGroup {
+    /// Group field value as a string (record refs as their id), or `None` for rows where it
+    /// is missing, null or hidden by field privacy. Always `None` for an ungrouped count.
+    pub key: Option<String>,
+    /// Readable rows in the group.
+    pub rows: u64,
+}
+
+/// Which path [`QueryCore::aggregate_values`] took.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AggregatePath {
+    /// One `SELECT … GROUP BY` with the Read policy as a `WHERE` term.
+    Sql,
+    /// Every readable row loaded and folded in Rust.
+    Rows,
 }
 
 /// Core query builder that compiles per registered engine.

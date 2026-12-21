@@ -2,6 +2,7 @@
 
 mod connections;
 mod fields;
+mod indexes;
 mod ownership;
 mod privacy;
 mod schema;
@@ -10,6 +11,7 @@ mod ttl;
 
 pub use connections::*;
 pub use fields::*;
+pub use indexes::*;
 pub use ownership::*;
 pub use privacy::*;
 pub use schema::*;

@@ -62,7 +62,12 @@ pub struct ForeignKeyRef {
 }
 
 /// Expanded metadata for one field declared in `fields: [...]`.
+///
+/// The struct is `#[non_exhaustive]`, so a new metadata flag is not a breaking
+/// change. Build one with [`SchemaField::new`] and the chainable setters, which
+/// leave every flag you don't set at its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SchemaField {
     pub name: String,
     pub field_type: String,
@@ -81,6 +86,9 @@ pub struct SchemaField {
     pub policies: Option<SchemaPolicies>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
+    /// Holds personal data about a person (`personal: true` in the schema DSL).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub personal: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub enum_variants: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +99,119 @@ pub struct SchemaField {
 }
 
 impl SchemaField {
+    /// A field with every flag off and no default, key, policy or validation.
+    #[must_use]
+    pub fn new(name: impl Into<String>, field_type: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            field_type: field_type.into(),
+            primary: false,
+            nullable: false,
+            indexed: false,
+            unique: false,
+            default: None,
+            fk: None,
+            validations: Vec::new(),
+            policies: None,
+            encrypted: false,
+            personal: false,
+            enum_variants: Vec::new(),
+            enum_type: None,
+            model_path: None,
+        }
+    }
+
+    /// Marks the field as the primary key.
+    #[must_use]
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// Marks the field as nullable.
+    #[must_use]
+    pub fn nullable(mut self) -> Self {
+        self.nullable = true;
+        self
+    }
+
+    /// Marks the field as indexed.
+    #[must_use]
+    pub fn indexed(mut self) -> Self {
+        self.indexed = true;
+        self
+    }
+
+    /// Marks the field as unique.
+    #[must_use]
+    pub fn unique(mut self) -> Self {
+        self.unique = true;
+        self
+    }
+
+    /// Marks the field as encrypted at rest.
+    #[must_use]
+    pub fn encrypted(mut self) -> Self {
+        self.encrypted = true;
+        self
+    }
+
+    /// Marks the field as holding personal data about a person.
+    #[must_use]
+    pub fn personal(mut self) -> Self {
+        self.personal = true;
+        self
+    }
+
+    /// Sets the default value expression.
+    #[must_use]
+    pub fn default_value(mut self, default: impl Into<String>) -> Self {
+        self.default = Some(default.into());
+        self
+    }
+
+    /// Sets the foreign-key reference.
+    #[must_use]
+    pub fn fk(mut self, fk: ForeignKeyRef) -> Self {
+        self.fk = Some(fk);
+        self
+    }
+
+    /// Sets the validation rule names.
+    #[must_use]
+    pub fn validations(mut self, validations: Vec<String>) -> Self {
+        self.validations = validations;
+        self
+    }
+
+    /// Sets the field-level policies.
+    #[must_use]
+    pub fn policies(mut self, policies: SchemaPolicies) -> Self {
+        self.policies = Some(policies);
+        self
+    }
+
+    /// Sets the enum variant names.
+    #[must_use]
+    pub fn enum_variants(mut self, variants: Vec<String>) -> Self {
+        self.enum_variants = variants;
+        self
+    }
+
+    /// Sets the enum type name.
+    #[must_use]
+    pub fn enum_type(mut self, enum_type: impl Into<String>) -> Self {
+        self.enum_type = Some(enum_type.into());
+        self
+    }
+
+    /// Sets the explicit model path for connection and query hops.
+    #[must_use]
+    pub fn model_path(mut self, model_path: impl Into<String>) -> Self {
+        self.model_path = Some(model_path.into());
+        self
+    }
+
     /// True when the field has its own `read` policy that can deny a viewer, so
     /// some viewers get the row without it
     /// ([`PrivacyEvaluator::filter_entity_fields`](crate::privacy::PrivacyEvaluator::filter_entity_fields)
@@ -260,6 +381,11 @@ pub struct Schema {
     /// them, and typed reads leave them out. Set from `retired_fields: ["old"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_fields: Vec<String>,
+    /// Table indexes from the `indexes:` block, including those inherited from traits.
+    ///
+    /// SQL typed-table sync creates them; see [`SchemaIndex`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<SchemaIndex>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<SchemaTtlPolicy>,
     /// Export opt-in from the schema export block; presence enables periodic partition export.
@@ -270,10 +396,151 @@ pub struct Schema {
     pub meta: SchemaMeta,
 }
 
+/// One declared table index (`indexes:` in `valence_schema!` / `valence_trait_schema!`).
+///
+/// SQLite and Postgres typed tables create it as
+/// `valence_ix_<table>_<name>` with `CREATE INDEX IF NOT EXISTS`; rename an index to change its
+/// columns. Other backends ignore it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaIndex {
+    /// Index name, unique within the table; the database name is `valence_ix_<table>_<name>`.
+    pub name: String,
+    /// Indexed columns and expressions, in order.
+    pub parts: Vec<IndexPart>,
+    /// Index method.
+    #[serde(default)]
+    pub method: IndexMethod,
+}
+
+/// One column or expression of a [`SchemaIndex`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexPart {
+    /// Field the part reads.
+    pub field: String,
+    /// Function applied to the field, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<IndexFunction>,
+    /// Descending order.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desc: bool,
+}
+
+/// Function an [`IndexPart`] applies to its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexFunction {
+    /// `lower(field)`, for case-insensitive lookups and sorts.
+    Lower,
+    /// `upper(field)`.
+    Upper,
+}
+
+impl IndexFunction {
+    /// SQL function name.
+    #[must_use]
+    pub const fn sql_name(self) -> &'static str {
+        match self {
+            Self::Lower => "lower",
+            Self::Upper => "upper",
+        }
+    }
+}
+
+/// How a [`SchemaIndex`] is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexMethod {
+    /// Ordinary B-tree index.
+    #[default]
+    BTree,
+    /// Postgres `pg_trgm` GIN index for substring search on one text part. Created only
+    /// when the `pg_trgm` extension is installed; skipped on SQLite.
+    Trigram,
+}
+
+impl Schema {
+    /// Fields marked `personal: true`, in declaration order, for the Data uses pages.
+    pub fn personal_fields(&self) -> impl Iterator<Item = &SchemaField> {
+        self.fields.iter().filter(|f| f.personal)
+    }
+}
+
 #[allow(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's `skip_serializing_if` callback signature passes field values by reference"
 )]
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+#[cfg(test)]
+mod personal_tests {
+    use super::SchemaField;
+
+    fn field(personal: bool) -> SchemaField {
+        serde_json::from_value(serde_json::json!({
+            "name": "email", "field_type": "string", "primary": false,
+            "nullable": false, "indexed": false, "personal": personal,
+        }))
+        .expect("field json")
+    }
+
+    #[test]
+    fn personal_serializes_only_when_set() {
+        let on = serde_json::to_value(field(true)).expect("to json");
+        assert_eq!(on["personal"], true);
+        let off = serde_json::to_value(field(false)).expect("to json");
+        assert!(off.get("personal").is_none());
+    }
+
+    #[test]
+    fn personal_defaults_to_false_when_absent() {
+        let f: SchemaField = serde_json::from_value(serde_json::json!({
+            "name": "id", "field_type": "string", "primary": true,
+            "nullable": false, "indexed": false,
+        }))
+        .expect("field json");
+        assert!(!f.personal);
+    }
+}
+
+#[cfg(test)]
+mod constructor_tests {
+    use super::{ForeignKeyRef, SchemaField};
+
+    #[test]
+    fn new_leaves_every_flag_at_its_default() {
+        let f = SchemaField::new("email", "string");
+        assert_eq!(
+            (f.name.as_str(), f.field_type.as_str()),
+            ("email", "string")
+        );
+        assert!(!(f.primary || f.nullable || f.indexed || f.unique || f.encrypted || f.personal));
+        assert!(f.default.is_none() && f.fk.is_none() && f.policies.is_none());
+        assert!(f.validations.is_empty() && f.enum_variants.is_empty());
+        assert!(f.enum_type.is_none() && f.model_path.is_none());
+    }
+
+    #[test]
+    fn setters_set_only_their_field() {
+        let f = SchemaField::new("owner", "Record(users)")
+            .primary()
+            .nullable()
+            .indexed()
+            .unique()
+            .encrypted()
+            .personal()
+            .default_value("x")
+            .fk(ForeignKeyRef {
+                ref_table: "users".to_string(),
+                field: "id".to_string(),
+            })
+            .validations(vec!["email".to_string()])
+            .model_path("crate::User");
+        assert!(f.primary && f.nullable && f.indexed && f.unique && f.encrypted && f.personal);
+        assert_eq!(f.default.as_deref(), Some("x"));
+        assert_eq!(f.fk.map(|r| r.ref_table), Some("users".to_string()));
+        assert_eq!(f.validations, vec!["email".to_string()]);
+        assert_eq!(f.model_path.as_deref(), Some("crate::User"));
+    }
 }

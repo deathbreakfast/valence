@@ -35,6 +35,13 @@ pub fn is_declared_data_use_method(method: &str) -> bool {
         | "query"
         | "execute"
         | "distinct_values"
+        | "sum_values"
+        | "count_values"
+        | "aggregate_values"
+        // Generated `count` / `count_by` wrappers. Listed by name: a bare `.count()` on an
+        // iterator takes no purpose argument, so it never becomes a catalog row.
+        | "count"
+        | "count_by"
         | "get_id_only"
         | "get_record_json"
         | "get_stored_record_json"
@@ -55,7 +62,8 @@ pub fn is_declared_data_use_method(method: &str) -> bool {
         m if m.starts_with("get_")
             || m.starts_with("relate_to_")
             || m.starts_with("unrelate_from_")
-            || m.starts_with("distinct_") =>
+            || m.starts_with("distinct_")
+            || m.starts_with("sum_") =>
         {
             true
         }
@@ -292,6 +300,14 @@ mod tests {
         assert!(is_declared_data_use_method("get_user"));
         assert!(is_declared_data_use_method("relate_to_owner_record"));
         assert!(is_declared_data_use_method("query"));
+        assert!(is_declared_data_use_method("distinct_status"));
+        assert!(is_declared_data_use_method("sum_values"));
+        assert!(is_declared_data_use_method("count_values"));
+        assert!(is_declared_data_use_method("count"));
+        assert!(is_declared_data_use_method("count_by"));
+        assert!(!is_declared_data_use_method("count_rows"));
+        assert!(is_declared_data_use_method("sum_amount"));
+        assert!(is_declared_data_use_method("sum_amount_by"));
         assert!(!is_declared_data_use_method("build"));
         assert!(!is_declared_data_use_method("commit"));
         assert!(!is_declared_data_use_method("where_name_eq"));
@@ -312,6 +328,24 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].method, "get_user");
         assert!(hits[0].purpose.contains("Load related user"));
+    }
+
+    #[test]
+    fn scan_picks_generated_count_but_not_iterator_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("count.rs");
+        let mut f = std::fs::File::create(&path).expect("create");
+        let src = concat!(
+            "async fn tally(v: &Valence, xs: Vec<u8>) {\n",
+            "    let _ = xs.iter().count();\n",
+            "    let _ = File::query(v, p).count_by(\"status\", valence::use_!(r#\"Count files by status for the filter chips.\"#)).await;\n",
+            "}\n",
+        );
+        f.write_all(src.as_bytes()).expect("write");
+        let hits = scan_file(&path, "demo", "count.rs").expect("scan");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].method, "count_by");
+        assert!(hits[0].purpose.contains("Count files by status"));
     }
 
     #[test]

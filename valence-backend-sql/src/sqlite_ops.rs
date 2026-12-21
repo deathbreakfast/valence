@@ -14,9 +14,9 @@ use crate::ensure_table;
 use crate::json_merge;
 use crate::prepare_compiled;
 use crate::typed_table::{
-    create_record_typed_sqlite, define_unique_index_column_sqlite, ensure_layout_for_write_sqlite,
-    get_record_typed_sqlite, map_select_row_sqlite, merge_record_typed_sqlite,
-    update_record_typed_sqlite, WriteEnsureCache,
+    compare_and_merge_record_typed_sqlite, create_record_typed_sqlite,
+    define_unique_index_column_sqlite, ensure_layout_for_write_sqlite, get_record_typed_sqlite,
+    map_select_row_sqlite, merge_record_typed_sqlite, update_record_typed_sqlite, WriteEnsureCache,
 };
 
 /// Dialect-specific SQL fragments.
@@ -44,9 +44,9 @@ pub fn storage_id(content: &Value) -> Option<String> {
 }
 
 pub fn bind_json_value<'q>(
-    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     value: &Value,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     match value {
         Value::Null => query.bind(None::<String>),
         Value::Bool(b) => query.bind(*b),
@@ -70,7 +70,7 @@ pub async fn execute_select_sqlite(
     default_table: &str,
 ) -> Result<Vec<Value>> {
     let (sql, params) = prepare_compiled(compiled)?;
-    let mut q = sqlx::query(&sql);
+    let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
     for p in &params {
         q = bind_json_value(q, p);
     }
@@ -126,53 +126,55 @@ pub async fn execute_select_sqlite(
 }
 
 pub async fn ensure_edges_sqlite(pool: &sqlx::SqlitePool) -> Result<()> {
-    sqlx::query(&crate::document::ensure_edges_table_ddl())
-        .execute(pool)
-        .await
-        .map_err(|e| Error::database(e.to_string()))?;
+    sqlx::query(sqlx::AssertSqlSafe(
+        crate::document::ensure_edges_table_ddl(),
+    ))
+    .execute(pool)
+    .await
+    .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
 }
 
-pub async fn ensure_table_sqlite(pool: &sqlx::SqlitePool, table: &str) -> Result<()> {
+pub async fn ensure_table_sqlite(conn: &mut sqlx::SqliteConnection, table: &str) -> Result<()> {
     assert_safe_table(table)?;
-    sqlx::query(&ensure_table(table))
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(ensure_table(table)))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
 }
 
 pub async fn get_record_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     id: &str,
 ) -> Result<Option<Value>> {
-    get_record_typed_sqlite(pool, table, id).await
+    get_record_typed_sqlite(&mut *conn, table, id).await
 }
 
 pub async fn create_record_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
     let layout = StorageLayout::resolve_for_write(table, &content)?;
-    create_record_typed_sqlite(pool, &layout, content, ensured).await
+    create_record_typed_sqlite(&mut *conn, &layout, content, ensured).await
 }
 
 pub async fn update_record_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     id: &str,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
     let layout = StorageLayout::resolve_for_write(table, &content)?;
-    update_record_typed_sqlite(pool, &layout, id, content, ensured).await
+    update_record_typed_sqlite(&mut *conn, &layout, id, content, ensured).await
 }
 
 pub async fn merge_record_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     id: &str,
     patch: Value,
@@ -188,7 +190,7 @@ pub async fn merge_record_sqlite(
         // has. Fall back to the old fetch-then-full-update path for this case —
         // registered tables (the real Model CRUD path) skip this branch entirely
         // and get the atomic sparse write below.
-        let existing = get_record_sqlite(pool, table, id)
+        let existing = get_record_sqlite(&mut *conn, table, id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("{table}:{id}")))?;
         let mut base = existing.as_object().cloned().unwrap_or_default();
@@ -196,22 +198,55 @@ pub async fn merge_record_sqlite(
         if let Some(patch_obj) = patch.as_object() {
             json_merge(&mut base, patch_obj);
         }
-        return update_record_sqlite(pool, table, id, Value::Object(base), ensured).await;
+        return update_record_sqlite(&mut *conn, table, id, Value::Object(base), ensured).await;
     }
     let layout = StorageLayout::resolve_for_write(table, &patch)?;
-    merge_record_typed_sqlite(pool, &layout, id, patch, ensured).await
+    merge_record_typed_sqlite(&mut *conn, &layout, id, patch, ensured).await
 }
 
-pub async fn delete_record_sqlite(pool: &sqlx::SqlitePool, table: &str, id: &str) -> Result<()> {
+/// Compare-and-set merge on a table with a registered schema.
+///
+/// # Errors
+///
+/// [`Error::Validation`] when `table` has no registered schema (its columns aren't known, so
+/// the guard can't be checked in one statement); otherwise see
+/// the typed `compare_and_merge_record_typed_sqlite` (`NotFound`, `Conflict`, `Validation`).
+pub async fn compare_and_merge_record_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    id: &str,
+    field: &str,
+    expected: &Value,
+    patch: Value,
+    ensured: &WriteEnsureCache,
+) -> Result<Value> {
+    if valence_core::schema::SchemaRegistry::global()
+        .get_full_schema(table)
+        .is_none()
+    {
+        return Err(Error::Validation(format!(
+            "compare_and_merge_record needs a registered schema for {table}"
+        )));
+    }
+    let layout = StorageLayout::resolve_for_write(table, &patch)?;
+    compare_and_merge_record_typed_sqlite(&mut *conn, &layout, id, field, expected, patch, ensured)
+        .await
+}
+
+pub async fn delete_record_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    id: &str,
+) -> Result<()> {
     assert_safe_table(table)?;
     let q = format!(
         "DELETE FROM {} WHERE {} = ?",
         quote_sql_ident(table),
         quote_sql_ident("id")
     );
-    sqlx::query(&q)
+    sqlx::query(sqlx::AssertSqlSafe(q))
         .bind(id)
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
@@ -340,13 +375,15 @@ pub async fn define_unique_index_sqlite(
     field: &str,
     ensured: &WriteEnsureCache,
 ) -> Result<()> {
+    let mut conn = crate::typed_table::acquire(pool).await?;
+    let conn = &mut *conn;
     assert_safe_table(table)?;
     valence_core::safe_ident::assert_safe_ident(field)?;
     // Ensure column exists: registry layout or placeholder table + column add via sync.
     if let Ok(layout) = StorageLayout::from_registry_table(table) {
-        ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
     } else {
-        ensure_table_sqlite(pool, table).await?;
+        ensure_table_sqlite(&mut *conn, table).await?;
         let layout = StorageLayout {
             table: table.to_string(),
             fields: vec![
@@ -373,9 +410,9 @@ pub async fn define_unique_index_sqlite(
             ],
             retired: Vec::new(),
         };
-        ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
     }
-    define_unique_index_column_sqlite(pool, table, field).await
+    define_unique_index_column_sqlite(&mut *conn, table, field).await
 }
 
 /// Columns for an index on a table with no registry layout: `id` plus each field as a
@@ -444,14 +481,17 @@ pub async fn define_index_sqlite(
     fields: &[&str],
     ensured: &WriteEnsureCache,
 ) -> Result<()> {
+    let mut conn = crate::typed_table::acquire(pool).await?;
+    let conn = &mut *conn;
     let q = composite_index_ddl(table, fields)?;
     if let Ok(layout) = StorageLayout::from_registry_table(table) {
-        ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
     } else {
-        ensure_layout_for_write_sqlite(pool, &adhoc_index_layout(table, fields), ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &adhoc_index_layout(table, fields), ensured)
+            .await?;
     }
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
@@ -468,11 +508,13 @@ pub async fn apply_ttl_policy_sqlite(
     _policy: &valence_core::ttl::SchemaTtlPolicy,
     ensured: &WriteEnsureCache,
 ) -> Result<()> {
+    let mut conn = crate::typed_table::acquire(pool).await?;
+    let conn = &mut *conn;
     assert_safe_table(table)?;
     if let Ok(layout) = StorageLayout::from_registry_table(table) {
-        ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
     } else {
-        ensure_table_sqlite(pool, table).await?;
+        ensure_table_sqlite(&mut *conn, table).await?;
         let field = valence_core::ttl::EXPIRE_AT_FIELD;
         let layout = StorageLayout {
             table: table.to_string(),
@@ -500,14 +542,14 @@ pub async fn apply_ttl_policy_sqlite(
             ],
             retired: Vec::new(),
         };
-        ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+        ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
     }
     let field = valence_core::ttl::EXPIRE_AT_FIELD;
     valence_core::safe_ident::assert_safe_ident(field)?;
     let idx = format!("valence_ttl_expire_at_{table}");
     let q = format!("CREATE INDEX IF NOT EXISTS {idx} ON {table} ({field})");
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
@@ -517,7 +559,7 @@ pub const fn sql_capabilities(label: &'static str) -> valence_core::BackendCapab
     valence_core::BackendCapabilities {
         supports_merge: true,
         supports_graph_edges: true,
-        supports_transactions: false,
+        supports_transactions: true,
         telemetry_label: label,
     }
 }

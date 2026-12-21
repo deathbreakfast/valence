@@ -17,6 +17,8 @@ pub struct ParsedTraitDef {
     pub repository: String,
     pub fields: Vec<valence_core::SchemaField>,
     pub connections: Vec<SchemaConnection>,
+    /// Table indexes every implementor inherits.
+    pub indexes: Vec<valence_core::SchemaIndex>,
 }
 
 /// Result of parsing a schema file: core [`Schema`] plus emission-critical AST.

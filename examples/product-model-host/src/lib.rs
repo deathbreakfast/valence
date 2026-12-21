@@ -112,7 +112,7 @@ mod tests {
 
         // Step 5 — Delete enqueues a DeletionRequest (on_delete: Cascade in schema); capture via dispatcher hook.
         let captured = capture_dispatcher();
-        // Queued deletes record a run; valence-platform registers its schema on real hosts.
+        // Queued deletes record a run; the host platform crate registers its schema on real hosts.
         valence::deletion::register_deletion_run_schema_for_tests();
         Project::delete(
             project_id,
@@ -175,6 +175,105 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&rows), ids(&awaited));
+    }
+
+    #[tokio::test]
+    async fn generated_count_counts_readable_rows_happy() {
+        use std::sync::Arc;
+
+        use valence::DatabaseBackend;
+
+        use super::OwnedNote;
+
+        // Five rows; alice owns three of them.
+        let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
+        for (id, owner) in [
+            ("n1", "alice"),
+            ("n2", "bob"),
+            ("n3", "alice"),
+            ("n4", "alice"),
+            ("n5", "bob"),
+        ] {
+            backend
+                .create_record(
+                    "owned_note",
+                    serde_json::json!({"id": {"table": "owned_note", "id": id}, "user": owner}),
+                )
+                .await
+                .unwrap();
+        }
+        let valence = Valence::builder()
+            .add_backend("default", backend)
+            .with_actor(Actor::User {
+                user_id: "alice".into(),
+            })
+            .build()
+            .expect("build");
+
+        let count = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite counts sample notes, we **query them by owner** so the count test can check that bob's notes are left out. Developers running that example suite use this result."))
+            .count(valence::use_!(r"When the **product-model-host** suite counts sample notes, we **count the notes alice can read** so the test can compare it with the seeded rows. Developers running that example suite use this result."))
+            .await
+            .expect("count");
+        assert_eq!(count, 3);
+        let by_user = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite counts sample notes, we **query them by owner** so the count test can check that bob's notes are left out. Developers running that example suite use this result."))
+            .count_by("user", valence::use_!(r"When the **product-model-host** suite counts sample notes, we **count the notes alice can read per owner** so the test can check that only alice's group comes back. Developers running that example suite use this result."))
+            .await
+            .expect("count_by");
+        assert_eq!(by_user.len(), 1);
+        assert_eq!(by_user[0].key.as_deref(), Some("alice"));
+        assert_eq!(by_user[0].rows, 3);
+    }
+
+    #[tokio::test]
+    async fn generated_where_id_in_loads_listed_rows_and_applies_read_privacy() {
+        use valence::DatabaseBackend;
+
+        use super::OwnedNote;
+
+        let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
+        for (id, owner) in [
+            ("n1", "alice"),
+            ("n2", "bob"),
+            ("n3", "alice"),
+            ("n4", "alice"),
+        ] {
+            backend
+                .create_record(
+                    "owned_note",
+                    serde_json::json!({"id": {"table": "owned_note", "id": id}, "user": owner}),
+                )
+                .await
+                .unwrap();
+        }
+        let valence = Valence::builder()
+            .add_backend("default", backend)
+            .with_actor(Actor::User {
+                user_id: "alice".into(),
+            })
+            .build()
+            .expect("build");
+
+        // n2 is bob's, so read privacy drops it; n4 is alice's but not in the list.
+        let wanted = ["n1", "n2", "n3"]
+            .iter()
+            .map(|id| RecordId::new("owned_note", *id))
+            .collect();
+        let rows = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite loads a known list of sample notes, we **fetch them by id in one query** so the test can check the id filter and per-row read privacy. Developers running that example suite use this result."))
+            .where_id_in(wanted)
+            .await
+            .expect("where_id_in");
+        let mut ids: Vec<String> = rows
+            .iter()
+            .map(|n| n.id().expect("id").id().to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["n1", "n3"]);
+
+        let none = OwnedNote::query(&valence, valence::use_!(r"When the **product-model-host** suite loads a known list of sample notes, we **fetch them by id in one query** so the test can check the id filter and per-row read privacy. Developers running that example suite use this result."))
+            .where_id_in(Vec::new())
+            .await
+            .expect("empty where_id_in");
+        assert_eq!(none.len(), 0);
     }
 
     /// Raw-seed one `edge_doc` owned by alice and an `edge_label` each for alice and bob.

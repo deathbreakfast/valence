@@ -240,22 +240,7 @@ mod tests {
                 write: "service".to_string(),
             },
             policies: None,
-            fields: vec![SchemaField {
-                name: "id".to_string(),
-                field_type: "string".to_string(),
-                primary: true,
-                nullable: false,
-                indexed: false,
-                unique: false,
-                default: None,
-                fk: None,
-                validations: Vec::new(),
-                policies: None,
-                encrypted: false,
-                enum_variants: Vec::new(),
-                enum_type: None,
-                model_path: None,
-            }],
+            fields: vec![SchemaField::new("id", "string").primary()],
             edges: Vec::new(),
             connections: Vec::new(),
             side_effects: Vec::new(),
@@ -263,6 +248,7 @@ mod tests {
             composite_key: Vec::new(),
             traits: Vec::new(),
             retired_fields: Vec::new(),
+            indexes: Vec::new(),
             ttl: None,
             partition_export: None,
             ownership: None,
@@ -275,6 +261,27 @@ mod tests {
                 repository: "https://github.com/unified-field-dev/valence".to_string(),
             },
         }))
+    }
+
+    #[test]
+    fn personal_fields_lists_only_personal_in_declaration_order() {
+        let base = build_schema("people");
+        let mut schema = base.clone();
+        let template = schema.fields[0].clone();
+        let field = |name: &str, personal: bool| {
+            let mut field = template.clone();
+            field.name = name.to_string();
+            field.personal = personal;
+            field
+        };
+        schema.fields = vec![
+            field("email", true),
+            field("nickname", false),
+            field("phone", true),
+        ];
+        let names: Vec<&str> = schema.personal_fields().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["email", "phone"]);
+        assert_eq!(base.personal_fields().count(), 0);
     }
 
     #[test]
@@ -308,22 +315,7 @@ mod tests {
                 write: "service".to_string(),
             },
             policies: None,
-            fields: vec![SchemaField {
-                name: "id".to_string(),
-                field_type: "string".to_string(),
-                primary: true,
-                nullable: false,
-                indexed: false,
-                unique: false,
-                default: None,
-                fk: None,
-                validations: Vec::new(),
-                policies: None,
-                encrypted: false,
-                enum_variants: Vec::new(),
-                enum_type: None,
-                model_path: None,
-            }],
+            fields: vec![SchemaField::new("id", "string").primary()],
             edges: Vec::new(),
             connections: vec![SchemaConnection {
                 name: "peers".to_string(),
@@ -345,6 +337,7 @@ mod tests {
             composite_key: Vec::new(),
             traits: Vec::new(),
             retired_fields: Vec::new(),
+            indexes: Vec::new(),
             ttl: None,
             partition_export: None,
             ownership: None,

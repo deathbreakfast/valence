@@ -38,7 +38,7 @@ impl QueryCore {
         T: DeserializeOwned + Serialize,
     {
         let _ = purpose;
-        let (rows, _) = self.execute_inner(valence).await?;
+        let (rows, _) = Box::pin(self.execute_inner(valence)).await?;
         Ok(rows)
     }
 
@@ -102,10 +102,15 @@ impl QueryCore {
         T: DeserializeOwned + Serialize,
     {
         let _ = purpose;
-        self.execute_inner(valence).await
+        Box::pin(self.execute_inner(valence)).await
     }
 
     /// Shared body of `execute` and `execute_with_stats`: rows plus scan stats.
+    ///
+    /// The query layers below box each child future. A read policy can run a query of
+    /// its own, so one poll can nest a query per policy hop; unboxed, each layer's debug
+    /// poll frame holds several copies of the next layer's future, and a few hops
+    /// overflowed tokio's default 2 MiB worker stack.
     async fn execute_inner<T>(mut self, valence: &Valence) -> Result<(Vec<T>, super::QueryStats)>
     where
         T: DeserializeOwned + Serialize,
@@ -123,9 +128,11 @@ impl QueryCore {
             let limit = self.limit;
             let offset = self.offset;
             let mut branch_core = self;
-            branch_core.order_by.clear();
-            // Cap each branch fetch; final window applied after merge.
-            branch_core.limit = Some(super::MAX_QUERY_LIMIT);
+            // Each table returns its own first `offset + limit` rows in the query's order, so
+            // the merged window below is the true ordered page whenever that fits in one
+            // backend window (always for keyset paging, which uses no offset).
+            let window = offset.unwrap_or(0).saturating_add(limit.unwrap_or(super::MAX_QUERY_LIMIT));
+            branch_core.limit = Some(window.min(super::MAX_QUERY_LIMIT));
             branch_core.offset = None;
             // A trait union merges several tables, so it has no single raw position.
             branch_core.resume_at = None;
@@ -136,7 +143,7 @@ impl QueryCore {
                 let mut branch = branch_core.clone();
                 branch.table = tbl;
                 let (rows, branch_stats): (Vec<T>, super::QueryStats) =
-                    Self::execute_on_table(branch, valence).await?;
+                    Box::pin(Self::execute_on_table(branch, valence)).await?;
                 fetched += branch_stats.fetched;
                 for row in rows {
                     merged_json.push(
@@ -169,7 +176,7 @@ impl QueryCore {
             ));
         }
 
-        Self::execute_on_table(self, valence).await
+        Box::pin(Self::execute_on_table(self, valence)).await
     }
 
     #[allow(clippy::cast_possible_wrap, reason = "telemetry accepts signed row counts while collection lengths are usize")]
@@ -273,7 +280,7 @@ impl QueryCore {
                 }
             }
 
-            let visible = self.filter_window(typed, valence, &mut dropped).await?;
+            let visible = Box::pin(self.filter_window(typed, valence, &mut dropped)).await?;
             if !paged {
                 results = visible.into_iter().map(|(_, row)| row).collect();
                 break;
@@ -351,19 +358,19 @@ impl QueryCore {
         T: DeserializeOwned + Serialize,
     {
         let n = rows.len();
-        let rows = self.post_filter_connection_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_connection_privacy(rows, valence)).await?;
         dropped.connection += n - rows.len();
         let n = rows.len();
-        let rows = self.post_filter_hop_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_hop_privacy(rows, valence)).await?;
         dropped.hop += n - rows.len();
         // `Model::get` hides rows queued for deletion; lists and trait queries match it. This runs
         // before entity privacy, which drops undeclared fields such as `id` from the row.
         let n = rows.len();
-        let rows = self.post_filter_pending_deletion(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_pending_deletion(rows, valence)).await?;
         dropped.pending += n - rows.len();
         // Entity-level read privacy for every list/query row (HasMany / Model::query inherit this).
         let n = rows.len();
-        let rows = self.post_filter_entity_privacy(rows, valence).await?;
+        let rows = Box::pin(self.post_filter_entity_privacy(rows, valence)).await?;
         dropped.entity += n - rows.len();
         Ok(rows)
     }
@@ -414,6 +421,212 @@ impl QueryCore {
         Ok(results)
     }
 
+
+    /// Sum an integer or currency `field` over every row the actor can read, optionally
+    /// grouped by `group_by`.
+    ///
+    /// The query's filters apply, and the same connection, hop, pending-deletion, entity and
+    /// field read privacy as [`Self::execute`] decides which rows count. Rows without the
+    /// field (including rows whose field privacy hid it) are skipped. Groups come back in
+    /// the order their first row is read by ascending id; an ungrouped sum returns one group
+    /// with key `None`.
+    ///
+    /// On SQLite and Postgres the sum runs as one `SELECT … GROUP BY` when every rule of the
+    /// table's Read policy (and its traits') has a [`crate::privacy::RowFilter`]
+    /// ([`crate::PolicyEvaluator::read_row_filter`]: the built-in owner, public, signed-in,
+    /// system-only and block-all rules do). Rows pending deletion are summed by id and
+    /// subtracted. Otherwise, or when the read defers to an edge, the summed or grouped
+    /// field has its own read policy, or the query filters on connections or hops, rows are
+    /// read in windows of [`super::MAX_QUERY_LIMIT`] through [`Self::execute_with_stats`] and
+    /// [`Self::resume_at`] and checked one by one. Both paths return the same groups, and
+    /// neither caps the total at one window. Other backends always read rows.
+    ///
+    /// The query's projection, ordering, grouping, limit and offset are ignored.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Validation`] for an unsafe field name, a trait-union query, a value that is
+    /// neither an integer nor a currency amount, currencies mixed within one group, or a sum
+    /// that overflows `i64`; otherwise any error [`Self::execute_with_stats`] returns.
+    pub async fn sum_values(
+        self,
+        field: &str,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<SumGroup>> {
+        let (groups, _) = self
+            .aggregate_values(Some(field), group_by, None, valence, purpose)
+            .await?;
+        Ok(groups)
+    }
+
+    /// Count the rows the actor can read, optionally grouped by `group_by`.
+    ///
+    /// Works like [`Self::sum_values`] without a summed field: the query's filters and the
+    /// same read privacy as [`Self::execute`] apply, the count runs in SQL on SQLite and
+    /// Postgres when the Read policy allows it, and otherwise rows are read and checked.
+    /// Rows whose group field is hidden by field privacy, missing or null count under key
+    /// `None`. An ungrouped count returns one group with key `None`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Validation`] for an unsafe field name or a trait-union query; otherwise any
+    /// error [`Self::execute_with_stats`] returns.
+    pub async fn count_values(
+        self,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<CountGroup>> {
+        let (groups, _) = self
+            .aggregate_values(None, group_by, None, valence, purpose)
+            .await?;
+        Ok(groups
+            .into_iter()
+            .map(|g| CountGroup {
+                key: g.key,
+                rows: g.rows,
+            })
+            .collect())
+    }
+
+    /// Shared body of [`Self::sum_values`] (`field` set) and [`Self::count_values`]
+    /// (`field` `None`, every `sum` is 0), also reporting which path ran.
+    ///
+    /// `path` forces [`AggregatePath::Rows`]; `None` picks SQL when it can. Test seam for
+    /// checking that both paths agree.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sum_values`].
+    #[doc(hidden)]
+    pub async fn aggregate_values(
+        mut self,
+        field: Option<&str>,
+        group_by: Option<&str>,
+        path: Option<AggregatePath>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<(Vec<SumGroup>, AggregatePath)> {
+        let op = if field.is_some() {
+            "sum_values"
+        } else {
+            "count_values"
+        };
+        if let Some(field) = field {
+            crate::safe_ident::assert_safe_ident(field)?;
+        }
+        if let Some(group) = group_by {
+            crate::safe_ident::assert_safe_ident(group)?;
+        }
+        if self.table.contains(',') {
+            return Err(Error::Validation(format!(
+                "{op} does not support trait-union queries"
+            )));
+        }
+        self.projection = None;
+        self.group_by.clear();
+        // A fixed order keeps resumed windows from skipping or repeating rows.
+        self.order_by = vec![OrderBy {
+            field: "id".into(),
+            direction: SortDirection::Asc,
+        }];
+        self.limit = Some(super::MAX_QUERY_LIMIT);
+        self.offset = None;
+        self.resume_at = None;
+
+        #[cfg(feature = "compiler-sql")]
+        let groups = if path == Some(AggregatePath::Rows) {
+            None
+        } else {
+            let pushed = match self.aggregate_pushdown_plan(field, group_by, valence) {
+                Some(plan) => {
+                    self.aggregate_pushdown(&plan, field, group_by, valence)
+                        .await?
+                }
+                None => None,
+            };
+            tracing::debug!(table = %self.table, op, pushed_down = pushed.is_some());
+            pushed
+        };
+        // Without the SQL compiler there is nothing to push down to.
+        #[cfg(not(feature = "compiler-sql"))]
+        let groups: Option<Vec<SumGroup>> = {
+            let _ = path;
+            None
+        };
+        let (mut groups, taken) = match groups {
+            Some(groups) => (groups, AggregatePath::Sql),
+            None => (
+                self.aggregate_rows(field, group_by, valence, purpose).await?,
+                AggregatePath::Rows,
+            ),
+        };
+        if group_by.is_none() && groups.is_empty() {
+            groups.push(SumGroup {
+                key: None,
+                sum: 0,
+                currency: None,
+                rows: 0,
+            });
+        }
+        Ok((groups, taken))
+    }
+
+    /// Row-loading aggregate: read every window and fold the readable rows into groups.
+    async fn aggregate_rows(
+        mut self,
+        field: Option<&str>,
+        group_by: Option<&str>,
+        valence: &Valence,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<SumGroup>> {
+        let mut groups: Vec<SumGroup> = Vec::new();
+        let mut index: std::collections::HashMap<Option<String>, usize> =
+            std::collections::HashMap::new();
+        loop {
+            let (rows, stats) = self
+                .clone()
+                .execute_with_stats::<serde_json::Value>(valence, purpose)
+                .await?;
+            for row in rows {
+                let (amount, currency) = match field {
+                    Some(field) => match sum_operand(field, row.get(field))? {
+                        Some(operand) => operand,
+                        None => continue,
+                    },
+                    None => (0, None),
+                };
+                let key = group_by.and_then(|g| sum_group_key(row.get(g)));
+                let slot = *index.entry(key.clone()).or_insert_with(|| {
+                    groups.push(SumGroup {
+                        key,
+                        sum: 0,
+                        currency,
+                        rows: 0,
+                    });
+                    groups.len() - 1
+                });
+                let group = &mut groups[slot];
+                let field = field.unwrap_or_default();
+                if group.currency != currency {
+                    return Err(Error::Validation(format!(
+                        "sum_values: {field} mixes currencies within one group"
+                    )));
+                }
+                group.sum = group.sum.checked_add(amount).ok_or_else(|| {
+                    Error::Validation(format!("sum_values: {field} sum overflowed i64"))
+                })?;
+                group.rows += 1;
+            }
+            match stats.resume {
+                Some(position) => self.resume_at = Some(position),
+                None => break,
+            }
+        }
+        Ok(groups)
+    }
 
     async fn post_filter_connection_privacy<T>(
         &self,
@@ -621,4 +834,44 @@ impl QueryCore {
         Ok(kept)
     }
 
+}
+
+/// Integer amount and currency of one summed cell; `None` when the row has no value.
+fn sum_operand(
+    field: &str,
+    value: Option<&serde_json::Value>,
+) -> Result<Option<(i64, Option<crate::currency::CurrencyCode>)>> {
+    let not_summable = || {
+        Error::Validation(format!(
+            "sum_values: {field} must hold integers or currency amounts"
+        ))
+    };
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => {
+            n.as_i64().map(|i| Some((i, None))).ok_or_else(not_summable)
+        }
+        Some(other @ serde_json::Value::Object(_)) => {
+            let amount: crate::currency::Currency =
+                serde_json::from_value(other.clone()).map_err(|_| not_summable())?;
+            Ok(Some((amount.amount_minor(), Some(amount.code()))))
+        }
+        // SQL backends may hand a currency cell back as its JSON text.
+        Some(serde_json::Value::String(text)) => {
+            let amount: crate::currency::Currency =
+                serde_json::from_str(text).map_err(|_| not_summable())?;
+            Ok(Some((amount.amount_minor(), Some(amount.code()))))
+        }
+        Some(_) => Err(not_summable()),
+    }
+}
+
+/// Group key for one row: strings as-is, record refs as their id, null or missing as `None`.
+pub(super) fn sum_group_key(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => Some(s.clone()),
+        v @ serde_json::Value::Object(_) => extract_id_from_fk_value(Some(v)),
+        other => Some(other.to_string()),
+    }
 }

@@ -126,7 +126,7 @@ pub use backend::{
     create_record, delete_record, get_record, merge_record, update_record, upsert_record,
     BackendCapabilities, DatabaseBackend, EdgeRow, WriteOp,
 };
-pub use batch::BatchCreatable;
+pub use batch::{BatchCreatable, ModelBatch};
 pub use compiled_query::CompiledQuery;
 pub use connection::{
     extract_id_from_record, extract_id_from_record_display, extract_id_from_select_value,
@@ -139,8 +139,8 @@ pub use data_use::{
 };
 pub use database_retry::retry_on_database_tx_conflict;
 pub use deletion::{
-    apply_deletion_dag, apply_deletion_node, check_dag_delete_privacy,
-    check_dag_delete_privacy_with_registry, delete_entity_now, dispatch,
+    apply_deletion_dag, apply_deletion_node, apply_preauthorized_deletion_node,
+    check_dag_delete_privacy, check_dag_delete_privacy_with_registry, delete_entity_now, dispatch,
     is_deletion_dispatcher_registered, normalize_record_id_for_deletion, prepare_deletion,
     register_deletion_dispatcher, register_noop_deletion_dispatcher_for_tests,
     require_deletion_dispatcher, DeletionMode, DeletionRequest, DeletionService, PreparedDeletion,
@@ -172,13 +172,14 @@ pub use ports::extensions::PortExtensions;
 pub use ports::secrets::{EnvSecretProvider, NoOpSecretProvider, SecretProvider};
 pub use privacy::{
     parent_op_for_defer, privacy_bypass_active, PolicyEvaluator, PrivacyEvaluator,
-    PrivacyOperation, PrivacyRule, DEFER_TO_EDGE_MAX_DEPTH, PRIVACY_BYPASS_ENV,
+    PrivacyOperation, PrivacyRule, RowFilter, DEFER_TO_EDGE_MAX_DEPTH, PRIVACY_BYPASS_ENV,
     PRIVACY_BYPASS_FORCE_ON_ENV,
 };
 pub use query::{
-    DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate, NullPredicate, QueryCore,
-    QueryStats, RecordPredicate, SortDirection, StringPredicate, MAX_QUERY_HIDDEN_SCAN,
-    MAX_QUERY_LIMIT, MAX_QUERY_OFFSET,
+    AggregatePath, CountGroup, DateTimePredicate, HopSource, HopType, IdOnlyRecord, IntPredicate,
+    KeysetValue, NullPredicate, QueryCore, QueryStats, RecordPredicate, SortDirection,
+    StringPredicate, SumGroup, WhereClause, MAX_QUERY_HIDDEN_SCAN, MAX_QUERY_LIMIT,
+    MAX_QUERY_OFFSET,
 };
 pub use query_compiler::QueryCompiler;
 pub use query_compiler_registry::{
@@ -206,9 +207,9 @@ pub use schema::{
     SchemaMetadataStruct, SchemaRegistry,
 };
 pub use schema_api::{
-    drop_unset_hidden_fields, first_unset_field, ForeignKeyRef, Schema, SchemaConnection,
-    SchemaEdge, SchemaField, SchemaMeta, SchemaPolicies, SchemaPolicyRule, SchemaPolicyRules,
-    SchemaPrivacy,
+    drop_unset_hidden_fields, first_unset_field, ForeignKeyRef, IndexFunction, IndexMethod,
+    IndexPart, Schema, SchemaConnection, SchemaEdge, SchemaField, SchemaIndex, SchemaMeta,
+    SchemaPolicies, SchemaPolicyRule, SchemaPolicyRules, SchemaPrivacy,
 };
 pub use schema_types::{FieldType, JsonAsSerdeError, Role, Validator};
 pub use side_effect::{FieldChange, Mutation, MutationKind, SideEffect};

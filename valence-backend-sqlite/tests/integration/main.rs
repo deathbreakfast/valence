@@ -3,7 +3,11 @@
 //! Each file under this directory is a module of one test binary, so the
 //! crate's integration tests link once instead of once per file.
 
+mod aggregate_pushdown;
+mod aggregate_sum;
+mod apply_batch;
 mod backend_contract;
+mod keyset_count;
 mod large_scan;
 mod memory_connection_recycle;
 mod query_stats;

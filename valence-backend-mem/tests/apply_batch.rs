@@ -134,3 +134,57 @@ async fn valence_apply_batch_routes_to_backend() {
 async fn mem_backend_advertises_transactions() {
     assert!(InMemoryBackend::new().capabilities().supports_transactions);
 }
+
+fn guarded(id: &str, expected: serde_json::Value, n: i64) -> WriteOp {
+    WriteOp::CompareAndMerge {
+        table: TABLE.into(),
+        id: id.into(),
+        field: "n".into(),
+        expected,
+        patch: json!({"n": n}),
+    }
+}
+
+#[tokio::test]
+async fn guarded_op_writes_when_the_guard_matches() {
+    let backend = InMemoryBackend::new();
+    backend
+        .create_record(TABLE, json!({"id": "a", "n": 1}))
+        .await
+        .unwrap();
+    let rows = backend
+        .apply_batch(vec![create("b", 5), guarded("a", json!(1), 2)])
+        .await
+        .unwrap();
+    assert_eq!(rows[1]["n"], 2);
+    assert_eq!(
+        backend.get_record(TABLE, "a").await.unwrap().unwrap()["n"],
+        2
+    );
+    assert!(backend.get_record(TABLE, "b").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn stale_guard_conflicts_and_rolls_back_the_batch() {
+    let backend = InMemoryBackend::new();
+    backend
+        .create_record(TABLE, json!({"id": "a", "n": 1}))
+        .await
+        .unwrap();
+    let err = backend
+        .apply_batch(vec![create("b", 5), guarded("a", json!(0), 2)])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+    assert_eq!(
+        backend.get_record(TABLE, "a").await.unwrap().unwrap()["n"],
+        1
+    );
+    assert!(backend.get_record(TABLE, "b").await.unwrap().is_none());
+
+    let err = backend
+        .apply_batch(vec![guarded("missing", json!(null), 2)])
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+}

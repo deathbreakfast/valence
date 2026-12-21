@@ -49,22 +49,7 @@ fn public_delete_schema(
 }
 
 fn parent_id_field() -> SchemaField {
-    SchemaField {
-        name: "parent_id".into(),
-        field_type: "string".into(),
-        primary: false,
-        nullable: true,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
-    }
+    SchemaField::new("parent_id", "string").nullable()
 }
 
 fn public_delete_schema_with_fields(
@@ -102,6 +87,7 @@ fn public_delete_schema_with_fields(
         composite_key: Vec::new(),
         traits: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         ttl: None,
         partition_export: None,
         ownership: None,

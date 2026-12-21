@@ -80,10 +80,23 @@ pub fn generate_from_schema_file(
                     parsed_file.schema.connections.push(merged);
                 }
             }
+            // The schema's own index wins on a name clash, like fields.
+            for index in &trait_def.indexes {
+                if !parsed_file
+                    .schema
+                    .indexes
+                    .iter()
+                    .any(|i| i.name == index.name)
+                {
+                    parsed_file.schema.indexes.push(index.clone());
+                }
+            }
         }
     }
 
     validation::validate_connections_and_fields(&parsed_file.schema)
+        .map_err(|e| format!("Schema validation failed: {e}"))?;
+    validation::validate_indexes(&parsed_file.schema)
         .map_err(|e| format!("Schema validation failed: {e}"))?;
 
     let schema = schema::SchemaContext::from_parsed(parsed_file)?;

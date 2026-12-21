@@ -17,6 +17,7 @@ use valence_core::storage_layout::{
     FieldStorage, LayoutField, SafeTweak, StorageLayout,
 };
 use valence_core::KnownEngines;
+use valence_core::{IndexMethod, SchemaIndex};
 
 use crate::sqlite_ops::assert_safe_table;
 
@@ -39,6 +40,31 @@ impl WriteEnsureCache {
         Self::default()
     }
 
+    /// Independent copy of the current entries, for work that may roll back.
+    ///
+    /// A transaction ensures layouts against the copy; [`Self::merge_from`] folds it back
+    /// in only after commit, so rolled-back DDL never marks columns as present.
+    #[must_use]
+    pub fn snapshot(&self) -> Self {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self {
+            inner: Arc::new(Mutex::new(guard.clone())),
+        }
+    }
+
+    /// Add every entry of `other` (typically a committed [`Self::snapshot`]) to this cache.
+    pub fn merge_from(&self, other: &Self) {
+        let theirs = other
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        for (table, fields) in theirs {
+            guard.entry(table).or_default().extend(fields);
+        }
+    }
+
     fn covers(&self, table: &str, layout: &StorageLayout) -> bool {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let Some(known) = guard.get(table) else {
@@ -54,6 +80,18 @@ impl WriteEnsureCache {
             entry.insert(f.name.clone());
         }
     }
+}
+
+/// Check out one pool connection, so every statement of a multi-step op runs on it.
+///
+/// An in-memory SQLite pool has a single connection; a helper that went back to the pool
+/// while its caller held that connection (or a transaction on it) would wait forever.
+pub(crate) async fn acquire<DB: sqlx::Database>(
+    pool: &sqlx::Pool<DB>,
+) -> Result<sqlx::pool::PoolConnection<DB>> {
+    pool.acquire()
+        .await
+        .map_err(|e| Error::database(e.to_string()))
 }
 
 fn registry_table(table: &str) -> bool {
@@ -79,56 +117,59 @@ pub fn ensure_typed_ddl_postgres(layout: &StorageLayout) -> Result<String> {
 
 /// Ensure typed table exists (SQLite).
 pub async fn ensure_typed_table_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     layout: &StorageLayout,
 ) -> Result<()> {
     assert_safe_table(&layout.table)?;
     let ddl = ensure_typed_ddl_sqlite(layout)?;
-    sqlx::query(&ddl)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(ddl))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     for f in &layout.fields {
         if f.unique && f.name != "id" {
-            define_unique_index_column_sqlite(pool, &layout.table, &f.name).await?;
+            define_unique_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
         } else if f.indexed && f.name != "id" {
-            define_index_column_sqlite(pool, &layout.table, &f.name).await?;
+            define_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
         }
     }
-    Ok(())
+    define_declared_indexes_sqlite(&mut *conn, &layout.table).await
 }
 
 /// Ensure typed table exists (Postgres).
 pub async fn ensure_typed_table_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     layout: &StorageLayout,
 ) -> Result<()> {
     assert_safe_table(&layout.table)?;
     let ddl = ensure_typed_ddl_postgres(layout)?;
-    sqlx::query(&ddl)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(ddl))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     for f in &layout.fields {
         if f.unique && f.name != "id" {
-            define_unique_index_column_postgres(pool, &layout.table, &f.name).await?;
+            define_unique_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
         } else if f.indexed && f.name != "id" {
-            define_index_column_postgres(pool, &layout.table, &f.name).await?;
+            define_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
         }
     }
-    Ok(())
+    define_declared_indexes_postgres(&mut *conn, &layout.table).await
 }
 
 /// Inspect live SQLite columns → [`valence_core::storage_layout::StorageLayout`] (storage kinds inferred coarsely).
 pub async fn inspect_typed_layout_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
 ) -> Result<Option<StorageLayout>> {
     assert_safe_table(table)?;
-    let rows = sqlx::query(&format!("PRAGMA table_info({})", quote_sql_ident(table)))
-        .fetch_all(pool)
-        .await
-        .map_err(|e| Error::database(e.to_string()))?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA table_info({})",
+        quote_sql_ident(table)
+    )))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| Error::database(e.to_string()))?;
     if rows.is_empty() {
         return Ok(None);
     }
@@ -170,7 +211,7 @@ pub async fn inspect_typed_layout_sqlite(
 
 /// Inspect live Postgres columns.
 pub async fn inspect_typed_layout_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     table: &str,
 ) -> Result<Option<StorageLayout>> {
     assert_safe_table(table)?;
@@ -181,7 +222,7 @@ pub async fn inspect_typed_layout_postgres(
          ORDER BY ordinal_position",
     )
     .bind(table)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await
     .map_err(|e| Error::database(e.to_string()))?;
     if rows.is_empty() {
@@ -224,8 +265,10 @@ pub async fn sync_typed_table_sqlite(
     pool: &sqlx::SqlitePool,
     layout: &StorageLayout,
 ) -> Result<()> {
-    let Some(live) = inspect_typed_layout_sqlite(pool, &layout.table).await? else {
-        return ensure_typed_table_sqlite(pool, layout).await;
+    let mut conn = acquire(pool).await?;
+    let conn = &mut *conn;
+    let Some(live) = inspect_typed_layout_sqlite(&mut *conn, &layout.table).await? else {
+        return ensure_typed_table_sqlite(&mut *conn, layout).await;
     };
     // Inspect does not know unique/index flags — treat live unique/indexed as false so
     // desired unique/index still emit CREATE INDEX IF NOT EXISTS.
@@ -234,24 +277,25 @@ pub async fn sync_typed_table_sqlite(
         match op {
             AdditiveOp::AddField(f) => {
                 let ddl = sqlite_add_column(&layout.table, &f)?;
-                sqlx::query(&ddl)
-                    .execute(pool)
+                sqlx::query(sqlx::AssertSqlSafe(ddl))
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| Error::database(e.to_string()))?;
                 if f.unique {
-                    define_unique_index_column_sqlite(pool, &layout.table, &f.name).await?;
+                    define_unique_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
                 } else if f.indexed {
-                    define_index_column_sqlite(pool, &layout.table, &f.name).await?;
+                    define_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
                 }
             }
             AdditiveOp::AddUniqueIndex { field } => {
-                define_unique_index_column_sqlite(pool, &layout.table, &field).await?;
+                define_unique_index_column_sqlite(&mut *conn, &layout.table, &field).await?;
             }
             AdditiveOp::AddIndex { field } => {
-                define_index_column_sqlite(pool, &layout.table, &field).await?;
+                define_index_column_sqlite(&mut *conn, &layout.table, &field).await?;
             }
         }
     }
+    define_declared_indexes_sqlite(&mut *conn, &layout.table).await?;
     if !diff.tweaks.is_empty() {
         return Err(Error::Validation(format!(
             "sqlite sync produced {} safe tweaks (unsupported)",
@@ -263,32 +307,35 @@ pub async fn sync_typed_table_sqlite(
 
 /// Additive sync for Postgres (includes safe nullability/default tweaks).
 pub async fn sync_typed_table_postgres(pool: &sqlx::PgPool, layout: &StorageLayout) -> Result<()> {
-    let Some(live) = inspect_typed_layout_postgres(pool, &layout.table).await? else {
-        return ensure_typed_table_postgres(pool, layout).await;
+    let mut conn = acquire(pool).await?;
+    let conn = &mut *conn;
+    let Some(live) = inspect_typed_layout_postgres(&mut *conn, &layout.table).await? else {
+        return ensure_typed_table_postgres(&mut *conn, layout).await;
     };
     let diff = layout_diff(layout, &live, KnownEngines::POSTGRES)?;
     for op in diff.ops {
         match op {
             AdditiveOp::AddField(f) => {
                 let ddl = postgres_add_column(&layout.table, &f)?;
-                sqlx::query(&ddl)
-                    .execute(pool)
+                sqlx::query(sqlx::AssertSqlSafe(ddl))
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| Error::database(e.to_string()))?;
                 if f.unique {
-                    define_unique_index_column_postgres(pool, &layout.table, &f.name).await?;
+                    define_unique_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
                 } else if f.indexed {
-                    define_index_column_postgres(pool, &layout.table, &f.name).await?;
+                    define_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
                 }
             }
             AdditiveOp::AddUniqueIndex { field } => {
-                define_unique_index_column_postgres(pool, &layout.table, &field).await?;
+                define_unique_index_column_postgres(&mut *conn, &layout.table, &field).await?;
             }
             AdditiveOp::AddIndex { field } => {
-                define_index_column_postgres(pool, &layout.table, &field).await?;
+                define_index_column_postgres(&mut *conn, &layout.table, &field).await?;
             }
         }
     }
+    define_declared_indexes_postgres(&mut *conn, &layout.table).await?;
     for tweak in diff.tweaks {
         let ddl = match &tweak {
             SafeTweak::SetNullable { field } => postgres_set_nullable(&layout.table, field)?,
@@ -304,8 +351,8 @@ pub async fn sync_typed_table_postgres(pool: &sqlx::PgPool, layout: &StorageLayo
             ?tweak,
             "valence.storage.safe_tweak"
         );
-        sqlx::query(&ddl)
-            .execute(pool)
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
             .await
             .map_err(|e| Error::database(e.to_string()))?;
     }
@@ -313,7 +360,7 @@ pub async fn sync_typed_table_postgres(pool: &sqlx::PgPool, layout: &StorageLayo
 }
 
 pub async fn define_unique_index_column_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     field: &str,
 ) -> Result<()> {
@@ -325,15 +372,15 @@ pub async fn define_unique_index_column_sqlite(
         quote_sql_ident(table),
         quote_sql_ident(field)
     );
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
 }
 
 pub async fn define_index_column_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     field: &str,
 ) -> Result<()> {
@@ -345,15 +392,15 @@ pub async fn define_index_column_sqlite(
         quote_sql_ident(table),
         quote_sql_ident(field)
     );
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
 }
 
 pub async fn define_unique_index_column_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     table: &str,
     field: &str,
 ) -> Result<()> {
@@ -365,15 +412,15 @@ pub async fn define_unique_index_column_postgres(
         quote_sql_ident(table),
         quote_sql_ident(field)
     );
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(())
 }
 
 pub async fn define_index_column_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     table: &str,
     field: &str,
 ) -> Result<()> {
@@ -385,10 +432,124 @@ pub async fn define_index_column_postgres(
         quote_sql_ident(table),
         quote_sql_ident(field)
     );
-    sqlx::query(&q)
-        .execute(pool)
+    sqlx::query(sqlx::AssertSqlSafe(q))
+        .execute(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
+    Ok(())
+}
+
+/// Indexes the registered schema for `table` declares in its `indexes:` block.
+fn declared_indexes(table: &str) -> Vec<SchemaIndex> {
+    SchemaRegistry::global()
+        .get_schema(table)
+        .map(|m| m.schema.indexes.clone())
+        .unwrap_or_default()
+}
+
+/// `CREATE INDEX IF NOT EXISTS` for one declared index, or `None` when the engine skips it.
+///
+/// The index is named `valence_ix_<table>_<name>`, so it never shares a name with the
+/// per-field `valence_idx_` indexes. `IF NOT EXISTS` keys on that name: rename a declared
+/// index to change its columns. Trigram indexes need Postgres with `pg_trgm` installed
+/// (`trigram_ok`); SQLite and Postgres without the extension skip them.
+///
+/// # Errors
+///
+/// [`Error::Validation`] for an unsafe table or field name, or an index with no parts.
+pub fn declared_index_ddl(
+    table: &str,
+    index: &SchemaIndex,
+    trigram_ok: bool,
+) -> Result<Option<String>> {
+    assert_safe_table(table)?;
+    valence_core::safe_ident::assert_safe_ident(&index.name)?;
+    if index.parts.is_empty() {
+        return Err(Error::Validation(format!(
+            "index {} on {table} has no columns",
+            index.name
+        )));
+    }
+    if index.method == IndexMethod::Trigram && !trigram_ok {
+        return Ok(None);
+    }
+    let mut parts = Vec::with_capacity(index.parts.len());
+    for part in &index.parts {
+        valence_core::safe_ident::assert_safe_ident(&part.field)?;
+        let col = quote_sql_ident(&part.field);
+        let expr = match part.function {
+            Some(f) => format!("{}({col})", f.sql_name()),
+            None => col,
+        };
+        parts.push(match (index.method, part.desc) {
+            (IndexMethod::Trigram, _) => format!("{expr} gin_trgm_ops"),
+            (IndexMethod::BTree, true) => format!("{expr} DESC"),
+            (IndexMethod::BTree, false) => expr,
+        });
+    }
+    let using = match index.method {
+        IndexMethod::Trigram => " USING gin",
+        IndexMethod::BTree => "",
+    };
+    Ok(Some(format!(
+        "CREATE INDEX IF NOT EXISTS {} ON {}{using} ({})",
+        quote_sql_ident(&format!("valence_ix_{table}_{}", index.name)),
+        quote_sql_ident(table),
+        parts.join(", ")
+    )))
+}
+
+/// Create the registered schema's declared indexes on a SQLite typed table.
+///
+/// Trigram indexes are skipped: SQLite has no `pg_trgm`.
+pub async fn define_declared_indexes_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<()> {
+    for index in declared_indexes(table) {
+        let Some(ddl) = declared_index_ddl(table, &index, false)? else {
+            continue;
+        };
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Create the registered schema's declared indexes on a Postgres typed table.
+///
+/// Trigram indexes are created only when `pg_trgm` is installed; otherwise each is skipped
+/// with a warning. Valence never runs `CREATE EXTENSION`.
+pub async fn define_declared_indexes_postgres(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+) -> Result<()> {
+    let indexes = declared_indexes(table);
+    let trigram_ok = if indexes.iter().any(|i| i.method == IndexMethod::Trigram) {
+        sqlx::query("SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm'")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?
+            .is_some()
+    } else {
+        false
+    };
+    for index in indexes {
+        let Some(ddl) = declared_index_ddl(table, &index, trigram_ok)? else {
+            tracing::warn!(
+                table,
+                index = %index.name,
+                "skipping trigram index: the pg_trgm extension is not installed"
+            );
+            continue;
+        };
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+    }
     Ok(())
 }
 
@@ -400,7 +561,7 @@ pub async fn define_index_column_postgres(
 /// Unlike [`sync_typed_table_sqlite`], this does **not** refuse extra live columns —
 /// ad-hoc writes often send a field subset.
 pub async fn ensure_layout_for_write_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     layout: &StorageLayout,
     ensured: &WriteEnsureCache,
 ) -> Result<()> {
@@ -412,9 +573,9 @@ pub async fn ensure_layout_for_write_sqlite(
     if ensured.covers(&layout.table, layout) {
         return Ok(());
     }
-    match inspect_typed_layout_sqlite(pool, &layout.table).await? {
+    match inspect_typed_layout_sqlite(&mut *conn, &layout.table).await? {
         None => {
-            ensure_typed_table_sqlite(pool, layout).await?;
+            ensure_typed_table_sqlite(&mut *conn, layout).await?;
         }
         Some(live) => {
             for f in &layout.fields {
@@ -428,14 +589,14 @@ pub async fn ensure_layout_for_write_sqlite(
                     )));
                 }
                 let ddl = sqlite_add_column(&layout.table, f)?;
-                sqlx::query(&ddl)
-                    .execute(pool)
+                sqlx::query(sqlx::AssertSqlSafe(ddl))
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| Error::database(e.to_string()))?;
                 if f.unique {
-                    define_unique_index_column_sqlite(pool, &layout.table, &f.name).await?;
+                    define_unique_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
                 } else if f.indexed {
-                    define_index_column_sqlite(pool, &layout.table, &f.name).await?;
+                    define_index_column_sqlite(&mut *conn, &layout.table, &f.name).await?;
                 }
             }
         }
@@ -445,7 +606,7 @@ pub async fn ensure_layout_for_write_sqlite(
 }
 
 pub async fn ensure_layout_for_write_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     layout: &StorageLayout,
     ensured: &WriteEnsureCache,
 ) -> Result<()> {
@@ -457,9 +618,9 @@ pub async fn ensure_layout_for_write_postgres(
     if ensured.covers(&layout.table, layout) {
         return Ok(());
     }
-    match inspect_typed_layout_postgres(pool, &layout.table).await? {
+    match inspect_typed_layout_postgres(&mut *conn, &layout.table).await? {
         None => {
-            ensure_typed_table_postgres(pool, layout).await?;
+            ensure_typed_table_postgres(&mut *conn, layout).await?;
         }
         Some(live) => {
             for f in &layout.fields {
@@ -473,14 +634,14 @@ pub async fn ensure_layout_for_write_postgres(
                     )));
                 }
                 let ddl = postgres_add_column(&layout.table, f)?;
-                sqlx::query(&ddl)
-                    .execute(pool)
+                sqlx::query(sqlx::AssertSqlSafe(ddl))
+                    .execute(&mut *conn)
                     .await
                     .map_err(|e| Error::database(e.to_string()))?;
                 if f.unique {
-                    define_unique_index_column_postgres(pool, &layout.table, &f.name).await?;
+                    define_unique_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
                 } else if f.indexed {
-                    define_index_column_postgres(pool, &layout.table, &f.name).await?;
+                    define_index_column_postgres(&mut *conn, &layout.table, &f.name).await?;
                 }
             }
         }
@@ -564,13 +725,13 @@ fn postgres_unique_field<'c>(table: &str, constraint: &'c str) -> Option<&'c str
 
 /// Insert typed row (SQLite).
 pub async fn create_record_typed_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     layout: &StorageLayout,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
     validate_write_types(layout, &content)?;
-    ensure_layout_for_write_sqlite(pool, layout, ensured).await?;
+    ensure_layout_for_write_sqlite(&mut *conn, layout, ensured).await?;
     let mut content = content;
     valence_core::ttl::prepare_create_content_with_capability(
         &layout.table,
@@ -579,7 +740,7 @@ pub async fn create_record_typed_sqlite(
     )?;
     // Re-resolve layout after TTL stamp may add expire field.
     let layout = StorageLayout::resolve_for_write(&layout.table, &content)?;
-    ensure_layout_for_write_sqlite(pool, &layout, ensured).await?;
+    ensure_layout_for_write_sqlite(&mut *conn, &layout, ensured).await?;
 
     let (id_opt, fields) = split_record_fields(content);
     let id = id_opt.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -590,7 +751,7 @@ pub async fn create_record_typed_sqlite(
         "INSERT INTO {} ({cols}) VALUES ({ph})",
         quote_sql_ident(&layout.table)
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     let mut out_fields = Map::new();
     for f in &layout.fields {
         if f.name == "id" {
@@ -602,7 +763,7 @@ pub async fn create_record_typed_sqlite(
         query = bind_sqlite(query, f.storage, &val)?;
     }
     query
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| map_write_err_sqlite(&layout.table, e))?;
     Ok(row_from_columns(&layout.table, &id, out_fields))
@@ -610,13 +771,13 @@ pub async fn create_record_typed_sqlite(
 
 /// Insert typed row (Postgres).
 pub async fn create_record_typed_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     layout: &StorageLayout,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
     validate_write_types(layout, &content)?;
-    ensure_layout_for_write_postgres(pool, layout, ensured).await?;
+    ensure_layout_for_write_postgres(&mut *conn, layout, ensured).await?;
     let mut content = content;
     valence_core::ttl::prepare_create_content_with_capability(
         &layout.table,
@@ -624,7 +785,7 @@ pub async fn create_record_typed_postgres(
         &mut content,
     )?;
     let layout = StorageLayout::resolve_for_write(&layout.table, &content)?;
-    ensure_layout_for_write_postgres(pool, &layout, ensured).await?;
+    ensure_layout_for_write_postgres(&mut *conn, &layout, ensured).await?;
 
     let (id_opt, fields) = split_record_fields(content);
     let id = id_opt.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -635,7 +796,7 @@ pub async fn create_record_typed_postgres(
         "INSERT INTO {} ({cols}) VALUES ({ph})",
         quote_sql_ident(&layout.table)
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     let mut out_fields = Map::new();
     for f in &layout.fields {
         if f.name == "id" {
@@ -647,17 +808,17 @@ pub async fn create_record_typed_postgres(
         query = bind_postgres(query, f.storage, &val)?;
     }
     query
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| map_write_err_postgres(&layout.table, e))?;
     Ok(row_from_columns(&layout.table, &id, out_fields))
 }
 
 fn bind_sqlite<'q>(
-    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     storage: FieldStorage,
     value: &Value,
-) -> Result<sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>> {
+) -> Result<sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>> {
     // Match [`validate_write_types`]: stringly decimals/integers coerce before bind.
     let value = coerce_for_storage(storage, value)?;
     if value.is_null() {
@@ -749,17 +910,17 @@ fn layout_with_registry_storage(table: &str, live: StorageLayout) -> StorageLayo
 
 /// Fetch one typed row (SQLite).
 pub async fn get_record_typed_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     table: &str,
     id: &str,
 ) -> Result<Option<Value>> {
     assert_safe_table(table)?;
-    let layout = match inspect_typed_layout_sqlite(pool, table).await? {
+    let layout = match inspect_typed_layout_sqlite(&mut *conn, table).await? {
         Some(l) if !l.fields.is_empty() => layout_with_registry_storage(table, l),
         _ => {
             // Table missing — try registry layout ensure then miss.
             if let Ok(layout) = StorageLayout::from_registry_table(table) {
-                ensure_typed_table_sqlite(pool, &layout).await?;
+                ensure_typed_table_sqlite(&mut *conn, &layout).await?;
             }
             return Ok(None);
         }
@@ -770,9 +931,9 @@ pub async fn get_record_typed_sqlite(
         quote_sql_ident(table),
         quote_sql_ident("id")
     );
-    let row = sqlx::query(&q)
+    let row = sqlx::query(sqlx::AssertSqlSafe(q))
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(row.map(|r| row_from_sqlx_sqlite(table, &layout, &r)))
@@ -780,16 +941,16 @@ pub async fn get_record_typed_sqlite(
 
 /// Fetch one typed row (Postgres).
 pub async fn get_record_typed_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     table: &str,
     id: &str,
 ) -> Result<Option<Value>> {
     assert_safe_table(table)?;
-    let layout = match inspect_typed_layout_postgres(pool, table).await? {
+    let layout = match inspect_typed_layout_postgres(&mut *conn, table).await? {
         Some(l) if !l.fields.is_empty() => layout_with_registry_storage(table, l),
         _ => {
             if let Ok(layout) = StorageLayout::from_registry_table(table) {
-                ensure_typed_table_postgres(pool, &layout).await?;
+                ensure_typed_table_postgres(&mut *conn, &layout).await?;
             }
             return Ok(None);
         }
@@ -800,9 +961,9 @@ pub async fn get_record_typed_postgres(
         quote_sql_ident(table),
         quote_sql_ident("id")
     );
-    let row = sqlx::query(&q)
+    let row = sqlx::query(sqlx::AssertSqlSafe(q))
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(row.map(|r| row_from_sqlx_postgres(table, &layout, &r)))
@@ -816,7 +977,9 @@ pub async fn scan_table_typed_sqlite(
     limit: usize,
 ) -> Result<Vec<Value>> {
     assert_safe_table(table)?;
-    let Some(live) = inspect_typed_layout_sqlite(pool, table).await? else {
+    let mut conn = acquire(pool).await?;
+    let conn = &mut *conn;
+    let Some(live) = inspect_typed_layout_sqlite(&mut *conn, table).await? else {
         return Ok(Vec::new());
     };
     if live.fields.is_empty() {
@@ -830,11 +993,11 @@ pub async fn scan_table_typed_sqlite(
         id = quote_sql_ident("id")
     );
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let rows = sqlx::query(&q)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(q))
         .bind(after)
         .bind(after)
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(rows
@@ -851,7 +1014,9 @@ pub async fn scan_table_typed_postgres(
     limit: usize,
 ) -> Result<Vec<Value>> {
     assert_safe_table(table)?;
-    let Some(live) = inspect_typed_layout_postgres(pool, table).await? else {
+    let mut conn = acquire(pool).await?;
+    let conn = &mut *conn;
+    let Some(live) = inspect_typed_layout_postgres(&mut *conn, table).await? else {
         return Ok(Vec::new());
     };
     if live.fields.is_empty() {
@@ -865,10 +1030,10 @@ pub async fn scan_table_typed_postgres(
         id = quote_sql_ident("id")
     );
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let rows = sqlx::query(&q)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(q))
         .bind(after)
         .bind(limit)
-        .fetch_all(pool)
+        .fetch_all(&mut *conn)
         .await
         .map_err(|e| Error::database(e.to_string()))?;
     Ok(rows
@@ -895,23 +1060,23 @@ fn row_from_sqlx_postgres(
 
 /// Update replaces all non-id columns from content.
 pub async fn update_record_typed_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     layout: &StorageLayout,
     id: &str,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
-    if get_record_typed_sqlite(pool, &layout.table, id)
+    if get_record_typed_sqlite(&mut *conn, &layout.table, id)
         .await?
         .is_none()
     {
         return Err(Error::NotFound(format!("{}:{id}", layout.table)));
     }
-    ensure_layout_for_write_sqlite(pool, layout, ensured).await?;
+    ensure_layout_for_write_sqlite(&mut *conn, layout, ensured).await?;
     let (_, fields) = split_record_fields(content);
     let data: Vec<&LayoutField> = layout.fields.iter().filter(|f| f.name != "id").collect();
     if data.is_empty() {
-        return get_record_typed_sqlite(pool, &layout.table, id)
+        return get_record_typed_sqlite(&mut *conn, &layout.table, id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("{}:{id}", layout.table)));
     }
@@ -925,7 +1090,7 @@ pub async fn update_record_typed_sqlite(
         quote_sql_ident(&layout.table),
         quote_sql_ident("id")
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     let mut out = Map::new();
     for f in &data {
         let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
@@ -934,30 +1099,30 @@ pub async fn update_record_typed_sqlite(
     }
     query = query.bind(id);
     query
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| map_write_err_sqlite(&layout.table, e))?;
     Ok(row_from_columns(&layout.table, id, out))
 }
 
 pub async fn update_record_typed_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     layout: &StorageLayout,
     id: &str,
     content: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
-    if get_record_typed_postgres(pool, &layout.table, id)
+    if get_record_typed_postgres(&mut *conn, &layout.table, id)
         .await?
         .is_none()
     {
         return Err(Error::NotFound(format!("{}:{id}", layout.table)));
     }
-    ensure_layout_for_write_postgres(pool, layout, ensured).await?;
+    ensure_layout_for_write_postgres(&mut *conn, layout, ensured).await?;
     let (_, fields) = split_record_fields(content);
     let data: Vec<&LayoutField> = layout.fields.iter().filter(|f| f.name != "id").collect();
     if data.is_empty() {
-        return get_record_typed_postgres(pool, &layout.table, id)
+        return get_record_typed_postgres(&mut *conn, &layout.table, id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("{}:{id}", layout.table)));
     }
@@ -973,7 +1138,7 @@ pub async fn update_record_typed_postgres(
         quote_sql_ident(&layout.table),
         quote_sql_ident("id")
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     let mut out = Map::new();
     for f in &data {
         let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
@@ -982,7 +1147,7 @@ pub async fn update_record_typed_postgres(
     }
     query = query.bind(id);
     query
-        .execute(pool)
+        .execute(&mut *conn)
         .await
         .map_err(|e| map_write_err_postgres(&layout.table, e))?;
     Ok(row_from_columns(&layout.table, id, out))
@@ -993,13 +1158,13 @@ pub async fn update_record_typed_postgres(
 /// from the same statement via `RETURNING *` — no internal fetch that a concurrent
 /// writer could race against.
 pub async fn merge_record_typed_sqlite(
-    pool: &sqlx::SqlitePool,
+    conn: &mut sqlx::SqliteConnection,
     layout: &StorageLayout,
     id: &str,
     patch: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
-    ensure_layout_for_write_sqlite(pool, layout, ensured).await?;
+    ensure_layout_for_write_sqlite(&mut *conn, layout, ensured).await?;
     let (_, fields) = split_record_fields(patch);
     let data: Vec<&LayoutField> = layout
         .fields
@@ -1007,7 +1172,7 @@ pub async fn merge_record_typed_sqlite(
         .filter(|f| f.name != "id" && fields.contains_key(&f.name))
         .collect();
     if data.is_empty() {
-        return get_record_typed_sqlite(pool, &layout.table, id)
+        return get_record_typed_sqlite(&mut *conn, &layout.table, id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("{}:{id}", layout.table)));
     }
@@ -1021,14 +1186,14 @@ pub async fn merge_record_typed_sqlite(
         quote_sql_ident(&layout.table),
         quote_sql_ident("id")
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     for f in &data {
         let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
         query = bind_sqlite(query, f.storage, &val)?;
     }
     query = query.bind(id);
     let row = query
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| map_write_err_sqlite(&layout.table, e))?;
     let Some(row) = row else {
@@ -1037,15 +1202,91 @@ pub async fn merge_record_typed_sqlite(
     Ok(row_from_sqlx_sqlite(&layout.table, layout, &row))
 }
 
+/// Compare-and-set partial-column write (SQLite).
+///
+/// Writes `patch` only when the stored `field` column still equals `expected` (`IS`, so `null`
+/// matches `null`), in one `UPDATE ... WHERE` statement. `expected` is bound with the column's
+/// own storage encoding so it compares against what [`merge_record_typed_sqlite`] wrote.
+///
+/// # Errors
+///
+/// [`Error::NotFound`] when the row is absent, [`Error::Conflict`] when `field` holds another
+/// value, and [`Error::Validation`] when `field` isn't a column of `layout`.
+pub async fn compare_and_merge_record_typed_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    layout: &StorageLayout,
+    id: &str,
+    field: &str,
+    expected: &Value,
+    patch: Value,
+    ensured: &WriteEnsureCache,
+) -> Result<Value> {
+    let guard = layout
+        .fields
+        .iter()
+        .find(|f| f.name == field && f.name != "id")
+        .ok_or_else(|| {
+            Error::Validation(format!(
+                "{}.{field} is not a column, so it can't guard a compare-and-set",
+                layout.table
+            ))
+        })?;
+    ensure_layout_for_write_sqlite(&mut *conn, layout, ensured).await?;
+    let (_, fields) = split_record_fields(patch);
+    let data: Vec<&LayoutField> = layout
+        .fields
+        .iter()
+        .filter(|f| f.name != "id" && fields.contains_key(&f.name))
+        .collect();
+    let id_col = quote_sql_ident("id");
+    let sets = if data.is_empty() {
+        format!("{id_col} = {id_col}")
+    } else {
+        data.iter()
+            .map(|f| format!("{} = ?", quote_sql_ident(&f.name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let q = format!(
+        "UPDATE {} SET {sets} WHERE {id_col} = ? AND {} IS ? RETURNING *",
+        quote_sql_ident(&layout.table),
+        quote_sql_ident(&guard.name)
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for f in &data {
+        let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
+        query = bind_sqlite(query, f.storage, &val)?;
+    }
+    query = query.bind(id);
+    query = bind_sqlite(query, guard.storage, expected)?;
+    let row = query
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_write_err_sqlite(&layout.table, e))?;
+    if let Some(row) = row {
+        return Ok(row_from_sqlx_sqlite(&layout.table, layout, &row));
+    }
+    if get_record_typed_sqlite(&mut *conn, &layout.table, id)
+        .await?
+        .is_none()
+    {
+        return Err(Error::NotFound(format!("{}:{id}", layout.table)));
+    }
+    Err(Error::Conflict(format!(
+        "{}:{id}: {field} changed since it was read",
+        layout.table
+    )))
+}
+
 /// Sparse atomic partial-column write (Postgres): see [`merge_record_typed_sqlite`].
 pub async fn merge_record_typed_postgres(
-    pool: &sqlx::PgPool,
+    conn: &mut sqlx::PgConnection,
     layout: &StorageLayout,
     id: &str,
     patch: Value,
     ensured: &WriteEnsureCache,
 ) -> Result<Value> {
-    ensure_layout_for_write_postgres(pool, layout, ensured).await?;
+    ensure_layout_for_write_postgres(&mut *conn, layout, ensured).await?;
     let (_, fields) = split_record_fields(patch);
     let data: Vec<&LayoutField> = layout
         .fields
@@ -1053,7 +1294,7 @@ pub async fn merge_record_typed_postgres(
         .filter(|f| f.name != "id" && fields.contains_key(&f.name))
         .collect();
     if data.is_empty() {
-        return get_record_typed_postgres(pool, &layout.table, id)
+        return get_record_typed_postgres(&mut *conn, &layout.table, id)
             .await?
             .ok_or_else(|| Error::NotFound(format!("{}:{id}", layout.table)));
     }
@@ -1069,20 +1310,207 @@ pub async fn merge_record_typed_postgres(
         quote_sql_ident(&layout.table),
         quote_sql_ident("id")
     );
-    let mut query = sqlx::query(&q);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
     for f in &data {
         let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
         query = bind_postgres(query, f.storage, &val)?;
     }
     query = query.bind(id);
     let row = query
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|e| map_write_err_postgres(&layout.table, e))?;
     let Some(row) = row else {
         return Err(Error::NotFound(format!("{}:{id}", layout.table)));
     };
     Ok(row_from_sqlx_postgres(&layout.table, layout, &row))
+}
+
+/// Compare-and-set partial-column write (Postgres), the counterpart of
+/// `compare_and_merge_record_typed_sqlite`. The guard uses `IS NOT DISTINCT FROM`, so `null`
+/// matches `null`.
+///
+/// # Errors
+///
+/// [`Error::NotFound`] when the row is absent, [`Error::Conflict`] when `field` holds another
+/// value, and [`Error::Validation`] when `field` isn't a column of `layout`.
+pub async fn compare_and_merge_record_typed_postgres(
+    conn: &mut sqlx::PgConnection,
+    layout: &StorageLayout,
+    id: &str,
+    field: &str,
+    expected: &Value,
+    patch: Value,
+    ensured: &WriteEnsureCache,
+) -> Result<Value> {
+    let guard = layout
+        .fields
+        .iter()
+        .find(|f| f.name == field && f.name != "id")
+        .ok_or_else(|| {
+            Error::Validation(format!(
+                "{}.{field} is not a column, so it can't guard a compare-and-set",
+                layout.table
+            ))
+        })?;
+    ensure_layout_for_write_postgres(&mut *conn, layout, ensured).await?;
+    let (_, fields) = split_record_fields(patch);
+    let data: Vec<&LayoutField> = layout
+        .fields
+        .iter()
+        .filter(|f| f.name != "id" && fields.contains_key(&f.name))
+        .collect();
+    let id_col = quote_sql_ident("id");
+    let sets = if data.is_empty() {
+        format!("{id_col} = {id_col}")
+    } else {
+        data.iter()
+            .enumerate()
+            .map(|(i, f)| format!("{} = ${}", quote_sql_ident(&f.name), i + 1))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let id_ph = data.len() + 1;
+    let guard_ph = data.len() + 2;
+    let q = format!(
+        "UPDATE {} SET {sets} WHERE {id_col} = ${id_ph} AND {} IS NOT DISTINCT FROM ${guard_ph} \
+         RETURNING *",
+        quote_sql_ident(&layout.table),
+        quote_sql_ident(&guard.name)
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for f in &data {
+        let val = fields.get(&f.name).cloned().unwrap_or(Value::Null);
+        query = bind_postgres(query, f.storage, &val)?;
+    }
+    query = query.bind(id);
+    query = bind_postgres(query, guard.storage, expected)?;
+    let row = query
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| map_write_err_postgres(&layout.table, e))?;
+    if let Some(row) = row {
+        return Ok(row_from_sqlx_postgres(&layout.table, layout, &row));
+    }
+    if get_record_typed_postgres(&mut *conn, &layout.table, id)
+        .await?
+        .is_none()
+    {
+        return Err(Error::NotFound(format!("{}:{id}", layout.table)));
+    }
+    Err(Error::Conflict(format!(
+        "{}:{id}: {field} changed since it was read",
+        layout.table
+    )))
+}
+
+/// Look up the column for each filter field of a count guard.
+fn guard_columns<'l>(
+    layout: &'l StorageLayout,
+    filter: &[(String, Value)],
+) -> Result<Vec<&'l LayoutField>> {
+    filter
+        .iter()
+        .map(|(field, _)| {
+            layout
+                .fields
+                .iter()
+                .find(|f| &f.name == field)
+                .ok_or_else(|| {
+                    Error::Validation(format!(
+                        "{}.{field} is not a column, so it can't filter a count guard",
+                        layout.table
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// Count rows of `table` whose columns equal every `filter` value (SQLite; `null` matches
+/// `null`). A table that doesn't exist yet counts zero.
+///
+/// The batch that calls this opened its transaction with `BEGIN IMMEDIATE`, so no other
+/// writer can change the rows between this count and the batch's commit.
+///
+/// # Errors
+///
+/// [`Error::Validation`] when a filter field isn't a column of the table.
+pub async fn count_matching_typed_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    filter: &[(String, Value)],
+) -> Result<u64> {
+    assert_safe_table(table)?;
+    let Some(live) = inspect_typed_layout_sqlite(&mut *conn, table).await? else {
+        return Ok(0);
+    };
+    if live.fields.is_empty() {
+        return Ok(0);
+    }
+    let layout = layout_with_registry_storage(table, live);
+    let columns = guard_columns(&layout, filter)?;
+    let mut q = format!("SELECT COUNT(*) FROM {}", quote_sql_ident(table));
+    for (i, col) in columns.iter().enumerate() {
+        q.push_str(if i == 0 { " WHERE " } else { " AND " });
+        q.push_str(&format!("{} IS ?", quote_sql_ident(&col.name)));
+    }
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for (col, (_, value)) in columns.iter().zip(filter) {
+        query = bind_sqlite(query, col.storage, value)?;
+    }
+    let row = query
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| Error::database(e.to_string()))?;
+    let n: i64 = row.try_get(0).map_err(|e| Error::database(e.to_string()))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// Count rows of `table` whose columns equal every `filter` value (Postgres; `null` matches
+/// `null`), locking each counted row `FOR UPDATE` in id order. A table that doesn't exist
+/// yet counts zero.
+///
+/// The locks hold until the transaction ends, so another guarded batch counting the same
+/// rows waits, and on resuming skips rows this one deleted and re-checks rows it updated.
+/// Locking in id order keeps two such batches from deadlocking each other.
+///
+/// # Errors
+///
+/// [`Error::Validation`] when a filter field isn't a column of the table.
+pub async fn count_matching_typed_postgres(
+    conn: &mut sqlx::PgConnection,
+    table: &str,
+    filter: &[(String, Value)],
+) -> Result<u64> {
+    assert_safe_table(table)?;
+    let Some(live) = inspect_typed_layout_postgres(&mut *conn, table).await? else {
+        return Ok(0);
+    };
+    if live.fields.is_empty() {
+        return Ok(0);
+    }
+    let layout = layout_with_registry_storage(table, live);
+    let columns = guard_columns(&layout, filter)?;
+    let id = quote_sql_ident("id");
+    let mut q = format!("SELECT {id} FROM {}", quote_sql_ident(table));
+    for (i, col) in columns.iter().enumerate() {
+        q.push_str(if i == 0 { " WHERE " } else { " AND " });
+        q.push_str(&format!(
+            "{} IS NOT DISTINCT FROM ${}",
+            quote_sql_ident(&col.name),
+            i + 1
+        ));
+    }
+    q.push_str(&format!(" ORDER BY {id} FOR UPDATE"));
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(q));
+    for (col, (_, value)) in columns.iter().zip(filter) {
+        query = bind_postgres(query, col.storage, value)?;
+    }
+    let rows = query
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| Error::database(e.to_string()))?;
+    Ok(rows.len() as u64)
 }
 
 /// Map a sqlx SQLite row with arbitrary columns into Valence JSON (SELECT *).
@@ -1383,5 +1811,212 @@ mod unique_violation_tests {
         );
         assert_eq!(postgres_unique_field("tag", "valence_unique_tag_"), None);
         assert_eq!(postgres_unique_field("tag", "tag_name_idx"), None);
+    }
+}
+
+#[cfg(test)]
+mod compare_and_merge_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::*;
+
+    fn field(name: &str, storage: FieldStorage, primary_key: bool) -> LayoutField {
+        LayoutField {
+            name: name.into(),
+            storage,
+            primary_key,
+            nullable: !primary_key,
+            unique: primary_key,
+            indexed: false,
+            default: None,
+            record_table: None,
+        }
+    }
+
+    async fn seeded() -> (sqlx::SqlitePool, StorageLayout, WriteEnsureCache) {
+        // One connection, so every query sees the same in-memory database.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect");
+        let layout = StorageLayout {
+            table: "cas_demo".into(),
+            fields: vec![
+                field("id", FieldStorage::String, true),
+                field("version", FieldStorage::Integer, false),
+                field("name", FieldStorage::String, false),
+                field("lock", FieldStorage::String, false),
+            ],
+            retired: Vec::new(),
+        };
+        let ensured = WriteEnsureCache::new();
+        create_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            serde_json::json!({"id": {"table": "cas_demo", "id": "r1"}, "version": 1, "name": "a"}),
+            &ensured,
+        )
+        .await
+        .expect("seed");
+        (pool, layout, ensured)
+    }
+
+    #[tokio::test]
+    async fn writes_when_guard_matches_happy() {
+        let (pool, layout, ensured) = seeded().await;
+        let row = compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "r1",
+            "version",
+            &serde_json::json!(1),
+            serde_json::json!({"version": 2, "name": "b"}),
+            &ensured,
+        )
+        .await
+        .expect("guard matches");
+        assert_eq!(row["version"], 2);
+        assert_eq!(row["name"], "b");
+    }
+
+    #[tokio::test]
+    async fn stale_guard_conflicts_and_writes_nothing_sad() {
+        let (pool, layout, ensured) = seeded().await;
+        let err = compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "r1",
+            "version",
+            &serde_json::json!(0),
+            serde_json::json!({"name": "stale"}),
+            &ensured,
+        )
+        .await
+        .expect_err("version is 1");
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        let row = get_record_typed_sqlite(&mut pool.acquire().await.unwrap(), "cas_demo", "r1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row["name"], "a");
+    }
+
+    #[tokio::test]
+    async fn null_guard_matches_unset_column_and_missing_row_is_not_found() {
+        let (pool, layout, ensured) = seeded().await;
+        compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "r1",
+            "lock",
+            &Value::Null,
+            serde_json::json!({"lock": "held"}),
+            &ensured,
+        )
+        .await
+        .expect("lock was unset");
+        let err = compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "r1",
+            "lock",
+            &Value::Null,
+            serde_json::json!({"lock": "again"}),
+            &ensured,
+        )
+        .await
+        .expect_err("lock is held now");
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        let err = compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "nope",
+            "lock",
+            &Value::Null,
+            serde_json::json!({"lock": "held"}),
+            &ensured,
+        )
+        .await
+        .expect_err("no such row");
+        assert!(matches!(err, Error::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn unknown_guard_column_is_a_validation_error_sad() {
+        let (pool, layout, ensured) = seeded().await;
+        let err = compare_and_merge_record_typed_sqlite(
+            &mut pool.acquire().await.unwrap(),
+            &layout,
+            "r1",
+            "missing",
+            &Value::Null,
+            serde_json::json!({}),
+            &ensured,
+        )
+        .await
+        .expect_err("not a column");
+        assert!(matches!(err, Error::Validation(_)), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod declared_index_tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used)]
+
+    use super::declared_index_ddl;
+    use valence_core::{IndexFunction, IndexMethod, IndexPart, SchemaIndex};
+
+    fn part(field: &str, function: Option<IndexFunction>, desc: bool) -> IndexPart {
+        IndexPart {
+            field: field.into(),
+            function,
+            desc,
+        }
+    }
+
+    #[test]
+    fn composite_desc_and_lower_parts_in_order() {
+        let index = SchemaIndex {
+            name: "my_files".into(),
+            parts: vec![
+                part("uploaded_by", None, false),
+                part("file_name", Some(IndexFunction::Lower), false),
+                part("uploaded_at", None, true),
+            ],
+            method: IndexMethod::BTree,
+        };
+        assert_eq!(
+            declared_index_ddl("file", &index, false).unwrap().unwrap(),
+            r#"CREATE INDEX IF NOT EXISTS "valence_ix_file_my_files" ON "file" ("uploaded_by", lower("file_name"), "uploaded_at" DESC)"#
+        );
+    }
+
+    #[test]
+    fn trigram_needs_the_extension() {
+        let index = SchemaIndex {
+            name: "name_trgm".into(),
+            parts: vec![part("file_name", Some(IndexFunction::Lower), false)],
+            method: IndexMethod::Trigram,
+        };
+        assert!(declared_index_ddl("file", &index, false).unwrap().is_none());
+        assert_eq!(
+            declared_index_ddl("file", &index, true).unwrap().unwrap(),
+            r#"CREATE INDEX IF NOT EXISTS "valence_ix_file_name_trgm" ON "file" USING gin (lower("file_name") gin_trgm_ops)"#
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_names_and_empty_parts() {
+        let mut index = SchemaIndex {
+            name: "x".into(),
+            parts: vec![part("a\"; drop", None, false)],
+            method: IndexMethod::BTree,
+        };
+        assert!(declared_index_ddl("file", &index, false).is_err());
+        index.parts.clear();
+        assert!(declared_index_ddl("file", &index, false).is_err());
+        index.name = "bad name".into();
+        assert!(declared_index_ddl("file", &index, false).is_err());
     }
 }

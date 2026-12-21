@@ -8,7 +8,9 @@ use crate::codegen::parser::ParsedTraitDef;
 use crate::codegen::utils::to_pascal_case;
 
 use super::enums::generate_enum_definition;
-use super::trait_helpers::{predicate_type_for, rust_type_for_field, where_core_call_for};
+use super::trait_helpers::{
+    keyset_value_for, predicate_type_for, rust_type_for_field, where_core_call_for,
+};
 use super::trait_query_connections::collect_trait_query_all_hop_methods;
 
 /// Collected token fragments for one trait definition file.
@@ -28,6 +30,7 @@ struct TraitDefinitionPieces {
     query_all_where_methods_trait: Vec<TokenStream>,
     query_all_order_by_methods_pub: Vec<TokenStream>,
     query_all_order_by_methods_trait: Vec<TokenStream>,
+    query_all_keyset_methods: Vec<TokenStream>,
     query_all_hop_methods: Vec<TokenStream>,
     select_field_lits: Vec<LitStr>,
 }
@@ -152,6 +155,28 @@ fn collect_trait_definition_pieces(trait_def: &ParsedTraitDef) -> TraitDefinitio
         })
         .collect();
 
+    let query_all_keyset_methods: Vec<TokenStream> = non_primary_fields(&trait_def.fields)
+        .filter_map(|f| {
+            let (value_ty, wrap) = keyset_value_for(&f.field_type)?;
+            let method = format_ident!("after_{}", f.name);
+            let field_name_lit = LitStr::new(&f.name, proc_macro2::Span::call_site());
+            Some(quote! {
+                /// Keyset cursor: rows after the one with this `value` and `last_id` in
+                /// `direction`, in every implementing table. Order by this field, then by
+                /// id, in the same direction, and page with a limit and no offset.
+                pub fn #method(
+                    mut self,
+                    value: #value_ty,
+                    last_id: valence::RecordId,
+                    direction: valence::SortDirection,
+                ) -> Self {
+                    self.inner = self.inner.after(#field_name_lit, #wrap(value), last_id, direction);
+                    self
+                }
+            })
+        })
+        .collect();
+
     let query_trait_order_by_methods: Vec<TokenStream> = trait_def
         .fields
         .iter()
@@ -215,6 +240,7 @@ fn collect_trait_definition_pieces(trait_def: &ParsedTraitDef) -> TraitDefinitio
         query_all_where_methods_trait,
         query_all_order_by_methods_pub,
         query_all_order_by_methods_trait,
+        query_all_keyset_methods,
         query_all_hop_methods,
         select_field_lits,
     }
@@ -236,6 +262,7 @@ fn quote_trait_definition_bundle(p: &TraitDefinitionPieces) -> TokenStream {
     let query_all_where_methods_trait = &p.query_all_where_methods_trait;
     let query_all_order_by_methods_pub = &p.query_all_order_by_methods_pub;
     let query_all_order_by_methods_trait = &p.query_all_order_by_methods_trait;
+    let query_all_keyset_methods = &p.query_all_keyset_methods;
     let query_all_hop_methods = &p.query_all_hop_methods;
     let select_field_lits = &p.select_field_lits;
 
@@ -289,6 +316,14 @@ fn quote_trait_definition_bundle(p: &TraitDefinitionPieces) -> TokenStream {
             #(#query_all_where_methods_pub)*
 
             #(#query_all_order_by_methods_pub)*
+
+            #(#query_all_keyset_methods)*
+
+            /// Filter on the primary key. Ordering predicates compare the bare id.
+            pub fn where_id(mut self, predicate: valence::StringPredicate) -> Self {
+                self.inner = self.inner.where_string("id".to_string(), predicate);
+                self
+            }
 
             #(#query_all_hop_methods)*
 

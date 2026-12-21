@@ -49,6 +49,25 @@ impl<'a> NamedQueryAll<'a> {
         self.inner = self.inner.order_by("name".to_string(), direction);
         self
     }
+    /// Keyset cursor: rows after the one with this `value` and `last_id` in
+    /// `direction`, in every implementing table. Order by this field, then by
+    /// id, in the same direction, and page with a limit and no offset.
+    pub fn after_name(
+        mut self,
+        value: String,
+        last_id: valence::RecordId,
+        direction: valence::SortDirection,
+    ) -> Self {
+        self.inner = self
+            .inner
+            .after("name", valence::KeysetValue::String(value), last_id, direction);
+        self
+    }
+    /// Filter on the primary key. Ordering predicates compare the bare id.
+    pub fn where_id(mut self, predicate: valence::StringPredicate) -> Self {
+        self.inner = self.inner.where_string("id".to_string(), predicate);
+        self
+    }
     pub fn limit(mut self, limit: u32) -> Self {
         self.inner = self.inner.limit(limit);
         self

@@ -63,6 +63,9 @@ pub struct IndradbBackend {
     /// rows live in another backend (split logical databases) have no properties
     /// here, and the UUIDv5 cannot be reversed.
     edge_endpoint_ids: std::sync::RwLock<HashMap<Uuid, String>>,
+    /// Serializes `compare_and_merge_record` so its read, compare and write are one step
+    /// against other compare-and-set calls on this backend.
+    cas_lock: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for IndradbBackend {
@@ -86,6 +89,7 @@ impl IndradbBackend {
             db: MemoryDatastore::new_db(),
             unique_indexes: RwLock::new(HashMap::new()),
             edge_endpoint_ids: std::sync::RwLock::new(HashMap::new()),
+            cas_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -472,6 +476,27 @@ impl DatabaseBackend for IndradbBackend {
         }
         self.track_unique_fields(table, &merged).await;
         Ok(merged)
+    }
+
+    async fn compare_and_merge_record(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+        expected: &serde_json::Value,
+        patch: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let _cas = self.cas_lock.lock().await;
+        let current = self
+            .get_record(table, id)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("{table}:{id}")))?;
+        if current.get(field).unwrap_or(&serde_json::Value::Null) != expected {
+            return Err(Error::Conflict(format!(
+                "{table}:{id}: {field} changed since it was read"
+            )));
+        }
+        self.merge_record(table, id, patch).await
     }
 
     async fn upsert_record(

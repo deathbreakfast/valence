@@ -96,6 +96,7 @@ then `database: crate::MY_DB`.",
     let composite_key_code = string_vec_tokens(&parsed.composite_key);
     let traits_code = string_vec_tokens(&parsed.traits);
     let retired_fields_code = string_vec_tokens(&parsed.retired_fields);
+    let indexes_code = indexes_tokens(&parsed.indexes);
 
     let ownership_code = match &parsed.ownership {
         None => quote! { None },
@@ -137,6 +138,7 @@ then `database: crate::MY_DB`.",
             composite_key: #composite_key_code,
             traits: #traits_code,
             retired_fields: #retired_fields_code,
+            indexes: #indexes_code,
             ttl: #ttl_code,
             partition_export: #partition_export_code,
             ownership: #ownership_code,
@@ -190,6 +192,34 @@ then `database: crate::MY_DB`.",
             #(#iter_submissions)*
         };
     }
+}
+
+/// `vec![valence::SchemaIndex { .. }, ..]` for a lowered `indexes:` block.
+fn indexes_tokens(indexes: &[valence_schema_dsl::ParsedIndex]) -> TokenStream2 {
+    let items = indexes.iter().map(|idx| {
+        let name = LitStr::new(&idx.name, proc_macro2::Span::call_site());
+        let parts = idx.parts.iter().map(|p| {
+            let field = LitStr::new(&p.field, proc_macro2::Span::call_site());
+            let function = match p.function.as_deref() {
+                Some("lower") => quote! { Some(valence::IndexFunction::Lower) },
+                Some("upper") => quote! { Some(valence::IndexFunction::Upper) },
+                _ => quote! { None },
+            };
+            let desc = p.desc;
+            quote! {
+                valence::IndexPart { field: #field.to_string(), function: #function, desc: #desc }
+            }
+        });
+        let method = if idx.trigram {
+            quote! { valence::IndexMethod::Trigram }
+        } else {
+            quote! { valence::IndexMethod::BTree }
+        };
+        quote! {
+            valence::SchemaIndex { name: #name.to_string(), parts: vec![#(#parts),*], method: #method }
+        }
+    });
+    quote! { vec![#(#items),*] }
 }
 
 pub(super) fn sanitize_for_rust_ident(s: &str) -> String {

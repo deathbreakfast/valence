@@ -83,6 +83,7 @@ pub(super) fn schema_field_and_edge_tokens(
     };
 
     let encrypted = field.encrypted;
+    let personal = field.personal;
     let unique = field.unique;
     let indexed = field.indexed;
     let policies_code = generate_policies_code(field_policies);
@@ -105,21 +106,20 @@ pub(super) fn schema_field_and_edge_tokens(
     };
 
     let row = quote! {
-        valence::SchemaField {
-            name: #field_name_lit.to_string(),
-            field_type: #field_type_lit.to_string(),
-            primary: #is_primary,
-            nullable: #nullable,
-            indexed: #indexed,
-            unique: #unique,
-            default: #default_code,
-            fk: #fk_ref_code,
-            validations: #validations_code,
-            policies: #policies_code,
-            encrypted: #encrypted,
-            enum_variants: Vec::new(),
-            enum_type: None,
-            model_path: #model_path_code,
+        {
+            let mut field = valence::SchemaField::new(#field_name_lit, #field_type_lit);
+            field.primary = #is_primary;
+            field.nullable = #nullable;
+            field.indexed = #indexed;
+            field.unique = #unique;
+            field.default = #default_code;
+            field.fk = #fk_ref_code;
+            field.validations = #validations_code;
+            field.policies = #policies_code;
+            field.encrypted = #encrypted;
+            field.personal = #personal;
+            field.model_path = #model_path_code;
+            field
         }
     };
 

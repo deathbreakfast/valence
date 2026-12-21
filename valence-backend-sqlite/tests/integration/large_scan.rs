@@ -26,21 +26,10 @@ use valence_core::{
 const TABLES: [&str; 4] = ["ls_lookup", "ls_window", "ls_resume", "ls_resume_small"];
 
 fn field(name: &str, primary: bool) -> SchemaField {
-    SchemaField {
-        name: name.to_string(),
-        field_type: "string".to_string(),
-        primary,
-        nullable: false,
-        indexed: false,
-        unique: false,
-        default: None,
-        fk: None,
-        validations: Vec::new(),
-        policies: None,
-        encrypted: false,
-        enum_variants: Vec::new(),
-        enum_type: None,
-        model_path: None,
+    {
+        let mut f = SchemaField::new(name, "string");
+        f.primary = primary;
+        f
     }
 }
 
@@ -81,6 +70,7 @@ fn owner_schema(table: &str) -> &'static SchemaMetadata {
         iters: Vec::new(),
         composite_key: Vec::new(),
         retired_fields: Vec::new(),
+        indexes: Vec::new(),
         traits: Vec::new(),
         ttl: None,
         partition_export: None,

@@ -29,7 +29,7 @@ fn with_record_id(table: &str, id: &str, content: Value) -> Value {
 fn require_at_least(table: &str, matching: u64, at_least: u64) -> Result<Value> {
     if matching < at_least {
         return Err(Error::PreconditionFailed(format!(
-            "{table}: {matching} matching rows, at least {at_least} required"
+            "{table}: fewer than {at_least} matching rows"
         )));
     }
     Ok(Value::Null)

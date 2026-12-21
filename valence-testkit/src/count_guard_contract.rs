@@ -70,19 +70,21 @@ pub async fn run_require_count_contract(backend: Arc<dyn DatabaseBackend>) -> Re
     let m3 = backend.get_record(&table, "m3").await?.expect("m3");
     assert_eq!(m3["note"], "guarded");
 
-    // A guard of 3 fails and the delete behind it never happens.
-    assert_precondition_failed(
-        backend
-            .apply_batch(vec![
-                leads_at_least(&table, "t1", 3),
-                WriteOp::Delete {
-                    table: table.clone(),
-                    id: "m1".into(),
-                },
-            ])
-            .await,
-        "only two leads on t1",
-    );
+    // A guard of 3 fails and the delete behind it never happens. The error names only the
+    // threshold: the count ignores read privacy, so the number of matching rows stays out.
+    let result = backend
+        .apply_batch(vec![
+            leads_at_least(&table, "t1", 3),
+            WriteOp::Delete {
+                table: table.clone(),
+                id: "m1".into(),
+            },
+        ])
+        .await;
+    if let Err(Error::PreconditionFailed(message)) = &result {
+        assert_eq!(message, &format!("{table}: fewer than 3 matching rows"));
+    }
+    assert_precondition_failed(result, "only two leads on t1");
     assert!(backend.get_record(&table, "m1").await?.is_some());
 
     // A guard after a write counts the batch's own change; the failure rolls it back.

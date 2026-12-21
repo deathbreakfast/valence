@@ -533,7 +533,7 @@ impl DatabaseBackend for InMemoryBackend {
                 });
                 if (matching as u64) < *at_least {
                     return Err(Error::PreconditionFailed(format!(
-                        "{table}: {matching} matching rows, at least {at_least} required"
+                        "{table}: fewer than {at_least} matching rows"
                     )));
                 }
                 results.push(serde_json::Value::Null);

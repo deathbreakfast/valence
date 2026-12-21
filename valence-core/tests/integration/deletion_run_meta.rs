@@ -13,6 +13,7 @@ use valence_core::deletion::DeletionService;
 use valence_core::{DatabaseBackend, Valence};
 
 fn mem_valence() -> Valence {
+    valence_core::deletion::register_deletion_run_schema_for_tests();
     let backend: Arc<dyn DatabaseBackend> = Arc::new(InMemoryBackend::new());
     Valence::builder()
         .add_backend("default", backend)

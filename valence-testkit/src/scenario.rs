@@ -222,7 +222,7 @@ pub enum ScenarioStep {
         /// Physical table name (unique per storage on shared wire stores).
         table: String,
     },
-    /// SQLite refuses nullability change on additive sync (Validation).
+    /// SQLite refuses a nullable → NOT NULL change on additive sync (Validation).
     SchemaVersionSqliteNullabilityRefuse { table: String },
 }
 
@@ -819,7 +819,8 @@ impl ScenarioSpec {
         }
     }
 
-    /// SQLite sad: live NOT NULL → desired nullable → Validation.
+    /// SQLite sad: live nullable → desired NOT NULL → Validation. (Relaxing NOT NULL
+    /// rebuilds the table instead.)
     pub fn schema_version_sqlite_nullability_refuse(table: impl Into<String>) -> Self {
         Self {
             id: "schema-version-sqlite-nullability-refuse".into(),

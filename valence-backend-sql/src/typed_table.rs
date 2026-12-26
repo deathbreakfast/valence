@@ -296,12 +296,108 @@ pub async fn sync_typed_table_sqlite(
         }
     }
     define_declared_indexes_sqlite(&mut *conn, &layout.table).await?;
-    if !diff.tweaks.is_empty() {
+    let unsupported = diff
+        .tweaks
+        .iter()
+        .filter(|t| !matches!(t, SafeTweak::SetNullable { .. }))
+        .count();
+    if unsupported > 0 {
         return Err(Error::Validation(format!(
-            "sqlite sync produced {} safe tweaks (unsupported)",
-            diff.tweaks.len()
+            "sqlite sync produced {unsupported} safe tweaks (unsupported)"
         )));
     }
+    if !diff.tweaks.is_empty() {
+        rebuild_typed_table_sqlite(&mut *conn, layout).await?;
+    }
+    Ok(())
+}
+
+/// Suffix of the scratch table [`rebuild_typed_table_sqlite`] copies rows into.
+const SQLITE_REBUILD_SUFFIX: &str = "__valence_rebuild";
+
+/// The columns of the rebuilt table, in live order.
+///
+/// A column the layout declares takes the layout's definition (so a field that turned
+/// nullable loses `NOT NULL`). A live column the layout no longer declares (a retired
+/// field) is kept, nullable, so no stored value is lost and new rows can still be inserted.
+fn sqlite_rebuild_fields(layout: &StorageLayout, live: &StorageLayout) -> Vec<LayoutField> {
+    live.fields
+        .iter()
+        .map(|l| match layout.fields.iter().find(|d| d.name == l.name) {
+            Some(d) => d.clone(),
+            None => LayoutField {
+                nullable: !l.primary_key,
+                unique: false,
+                indexed: false,
+                default: None,
+                ..l.clone()
+            },
+        })
+        .collect()
+}
+
+/// Relax `NOT NULL` on a live SQLite table by rebuilding it, since SQLite has no
+/// `ALTER COLUMN ... DROP NOT NULL`.
+///
+/// In one transaction: create `<table>__valence_rebuild` with the rebuilt columns (see
+/// [`sqlite_rebuild_fields`]), copy every row, drop the old table, rename the new one into
+/// place, then recreate the layout's unique, per-field and declared indexes. Column order
+/// is kept. Any failure rolls back and leaves the old table as it was.
+async fn rebuild_typed_table_sqlite(
+    conn: &mut sqlx::SqliteConnection,
+    layout: &StorageLayout,
+) -> Result<()> {
+    use sqlx::Connection as _;
+
+    assert_safe_table(&layout.table)?;
+    let _schema = SQLITE_SCHEMA_LOCK.lock().await;
+    let Some(live) = inspect_typed_layout_sqlite(&mut *conn, &layout.table).await? else {
+        return Ok(());
+    };
+    let fields = sqlite_rebuild_fields(layout, &live);
+    let scratch = format!("{}{SQLITE_REBUILD_SUFFIX}", layout.table);
+    assert_safe_table(&scratch)?;
+    let scratch_layout = StorageLayout {
+        table: scratch.clone(),
+        fields: fields.clone(),
+        retired: Vec::new(),
+    };
+    let cols = fields
+        .iter()
+        .map(|f| quote_sql_ident(&f.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let table_q = quote_sql_ident(&layout.table);
+    let scratch_q = quote_sql_ident(&scratch);
+
+    let db = |e: sqlx::Error| Error::database(e.to_string());
+    let mut tx = conn.begin().await.map_err(db)?;
+    let statements = [
+        format!("DROP TABLE IF EXISTS {scratch_q}"),
+        ensure_typed_ddl_sqlite(&scratch_layout)?,
+        format!("INSERT INTO {scratch_q} ({cols}) SELECT {cols} FROM {table_q}"),
+        format!("DROP TABLE {table_q}"),
+        format!("ALTER TABLE {scratch_q} RENAME TO {table_q}"),
+    ];
+    for sql in statements {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+    }
+    for f in &layout.fields {
+        if f.unique && f.name != "id" {
+            define_unique_index_column_sqlite(&mut tx, &layout.table, &f.name).await?;
+        } else if f.indexed && f.name != "id" {
+            define_index_column_sqlite(&mut tx, &layout.table, &f.name).await?;
+        }
+    }
+    define_declared_indexes_sqlite(&mut tx, &layout.table).await?;
+    tx.commit().await.map_err(db)?;
+    tracing::info!(
+        table = %layout.table,
+        "rebuilt sqlite typed table to relax NOT NULL"
+    );
     Ok(())
 }
 

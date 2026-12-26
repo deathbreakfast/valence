@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- SQLite boot sync can now relax `NOT NULL`. When a field turns optional (or a retired
+  `NOT NULL` column has no default), `sync_typed_table_sqlite` rebuilds the table in one
+  transaction: it copies every row into a new table with the same column order, swaps it in
+  and recreates the unique, per-field and declared indexes. Before, sync refused and the
+  host could not boot. Turning a nullable column `NOT NULL` is still refused on SQLite.
 - Count guards in batches. `WriteOp::RequireCount { table, filter, at_least }` fails the whole
   batch with the new `Error::PreconditionFailed` unless at least `at_least` rows match every
   field in `filter`; `ModelBatch::require_at_least::<M>(filter, n)` queues one. Two batches

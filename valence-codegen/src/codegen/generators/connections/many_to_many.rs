@@ -46,6 +46,47 @@ pub(super) fn push_many_to_many_concrete_methods(
         }
     });
 
+    let many_method_name = format_ident!("{}_target_ids_for", conn_name);
+    methods.push(quote! {
+        /// Target ids of the `#conn_name` connection (ManyToMany) for many rows at once.
+        ///
+        /// Reads every row's edges in one backend call where the backend supports it (SQLite,
+        /// Postgres, in-memory) and returns one list per row, in `rows` order, keeping only
+        /// targets in the connection's table. Takes rows rather than ids so it only reads
+        /// edges of rows the caller has already loaded under its Read policy. The targets
+        /// themselves are not checked: load them with `Model::get` so their Read policy
+        /// applies.
+        ///
+        /// # Errors
+        ///
+        /// `Error::Validation` when a row has no id; otherwise any backend error.
+        pub async fn #many_method_name(
+            rows: &[Self],
+            valence: &valence::Valence,
+            purpose: valence::DataUsePurpose,
+        ) -> valence::Result<Vec<Vec<valence::RecordId>>> {
+            let from = rows
+                .iter()
+                .map(|row| {
+                    row.id()
+                        .cloned()
+                        .ok_or_else(|| valence::Error::Validation("Record has no id".into()))
+                })
+                .collect::<valence::Result<Vec<_>>>()?;
+            let targets = valence
+                .get_many_to_many_target_record_ids_many(&from, #edge_table_lit, purpose)
+                .await?;
+            Ok(targets
+                .into_iter()
+                .map(|ids| {
+                    ids.into_iter()
+                        .filter(|rid| rid.table() == #to_table_lit)
+                        .collect()
+                })
+                .collect())
+        }
+    });
+
     let singular = conn_name.strip_suffix('s').unwrap_or(conn_name);
     let relate_name = format_ident!("relate_to_{}", singular);
     let unrelate_name = format_ident!("unrelate_from_{}", singular);

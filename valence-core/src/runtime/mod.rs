@@ -189,6 +189,35 @@ impl Valence {
         backend.get_edge_targets(from, edge_table).await
     }
 
+    /// Navigate ManyToMany edges for many sources in one backend call.
+    ///
+    /// Returns one target list per entry of `from`, in the same order. SQLite, Postgres and
+    /// the in-memory backend read every source in one round trip per table (chunked);
+    /// other backends read them one by one.
+    ///
+    /// # Security
+    ///
+    /// Raw edge read, like [`Self::get_many_to_many_target_record_ids`]: no schema privacy.
+    /// Prefer the generated `Model::<connection>_target_ids_for`, which only takes rows the
+    /// caller has already read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the requested operation cannot be completed.
+    pub async fn get_many_to_many_target_record_ids_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+        purpose: crate::data_use::DataUsePurpose,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        let _ = purpose;
+        if from.is_empty() {
+            return Ok(Vec::new());
+        }
+        let backend = self.active_backend()?;
+        backend.get_edge_targets_many(from, edge_table).await
+    }
+
     /// Create a graph edge between two records in `edge_table`.
     ///
     /// # Security

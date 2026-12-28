@@ -72,6 +72,35 @@ impl InstrumentedBackend {
     /// # Errors
     ///
     /// Returns an error when the requested operation cannot be completed.
+    pub(super) async fn measured_get_edge_targets_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        let label = self.telemetry_label();
+        metrics::record_edge_read(edge_table, label);
+        let start = Instant::now();
+        match self.inner.get_edge_targets_many(from, edge_table).await {
+            Ok(v) => {
+                self.record_io_timing(
+                    "get_edge_targets_many",
+                    edge_table,
+                    "edge_read",
+                    start.elapsed().as_secs_f64() * 1000.0,
+                    None,
+                );
+                Ok(v)
+            }
+            Err(e) => {
+                self.on_err("get_edge_targets_many", &e);
+                Err(e)
+            }
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Returns an error when the requested operation cannot be completed.
     pub(super) async fn measured_get_edge_targets(
         &self,
         from: &RecordId,

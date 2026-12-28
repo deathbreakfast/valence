@@ -34,6 +34,15 @@ pub enum IntPredicate {
 pub enum StringPredicate {
     /// Field equals value (exact match)
     Equals(String),
+    /// Field differs from value. Rows where the field is absent or null match too, as with
+    /// Rust's `!=`.
+    NotEquals(String),
+    /// Field equals any of the listed values. An empty list matches no rows; absent and null
+    /// fields never match.
+    ///
+    /// Each value becomes one bound parameter, so keep the list within the backend's
+    /// parameter limit (SQLite allows 32,766 per statement).
+    In(Vec<String>),
     /// Field contains value (substring match)
     Contains(String),
     /// Field starts with value

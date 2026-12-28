@@ -18,6 +18,79 @@ fn simple_string_equals_emits_parameterized_where() {
 }
 
 #[test]
+fn string_not_equals_and_in_emit_parameterized_where() {
+    let (sql, params) = QueryCore::new("widget".to_string())
+        .where_string("name".to_string(), StringPredicate::NotEquals("a".into()))
+        .where_string(
+            "kind".to_string(),
+            StringPredicate::In(vec!["x".into(), "y".into()]),
+        )
+        .to_surrealql()
+        .expect("compile");
+    assert!(sql.contains("name != $param_0"), "got {sql}");
+    assert!(sql.contains("kind IN $param_1"), "got {sql}");
+    assert_eq!(params[1].1, serde_json::json!(["x", "y"]));
+}
+
+#[test]
+fn string_in_empty_list_matches_nothing() {
+    let (sql, params) = QueryCore::new("widget".to_string())
+        .where_string("kind".to_string(), StringPredicate::In(vec![]))
+        .to_surrealql()
+        .expect("compile");
+    assert!(sql.contains("false"), "got {sql}");
+    assert_eq!(params, Vec::<(String, serde_json::Value)>::new());
+}
+
+#[test]
+fn string_not_equals_and_in_emit_document_sql() {
+    let (sql, params) = QueryCore::new("widget".to_string())
+        .where_string("name".to_string(), StringPredicate::NotEquals("a".into()))
+        .where_string(
+            "kind".to_string(),
+            StringPredicate::In(vec!["x".into(), "y".into()]),
+        )
+        .to_sql()
+        .expect("compile");
+    assert!(
+        sql.contains("(name IS NULL OR name != $param_0)"),
+        "got {sql}"
+    );
+    assert!(
+        sql.contains("(kind = $param_1 OR kind = $param_2)"),
+        "got {sql}"
+    );
+    assert_eq!(params.len(), 3);
+}
+
+#[test]
+fn string_in_empty_list_document_sql_matches_nothing() {
+    let (sql, params) = QueryCore::new("widget".to_string())
+        .where_string("kind".to_string(), StringPredicate::In(vec![]))
+        .to_sql()
+        .expect("compile");
+    assert!(sql.contains("1 = 0"), "got {sql}");
+    assert_eq!(params, Vec::<(String, serde_json::Value)>::new());
+}
+
+#[test]
+fn string_in_on_id_binds_bare_ids() {
+    let (sql, params) = QueryCore::new("widget".to_string())
+        .where_string(
+            "id".to_string(),
+            StringPredicate::In(vec!["widget:a".into(), "b".into()]),
+        )
+        .to_sql()
+        .expect("compile");
+    assert!(
+        sql.contains("(id = $param_0 OR id = $param_1)"),
+        "got {sql}"
+    );
+    assert_eq!(params[0].1, serde_json::json!("a"));
+    assert_eq!(params[1].1, serde_json::json!("b"));
+}
+
+#[test]
 fn int_range_and_order_by() {
     let query = QueryCore::new("scoreboard".to_string())
         .where_int("score".to_string(), IntPredicate::GreaterThanOrEqual(10))

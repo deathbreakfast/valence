@@ -335,6 +335,71 @@ pub async fn run_row_filter_parity(backend: Arc<dyn DatabaseBackend>) -> Result<
         &["f7"],
         "ends_with backslash",
     );
+    // `NotEquals` keeps rows where the field is absent; `team` is only written on f1..f3.
+    let team_text =
+        |pred| QueryCore::new(FILTER_TABLE.to_string()).where_string("team".into(), pred);
+    expect(
+        ids(team_text(StringPredicate::NotEquals("team:t1".into()))).await?,
+        &["f3", "f4", "f5", "f6", "f7", "f8"],
+        "team not_equals t1 (absent rows match)",
+    );
+    expect(
+        ids(string(StringPredicate::NotEquals("core".into()))).await?,
+        &["f2", "f3", "f4", "f5", "f6", "f7", "f8"],
+        "name not_equals core",
+    );
+    expect(
+        ids(string(StringPredicate::In(vec![
+            "core".into(),
+            "100%".into(),
+            "nope".into(),
+        ])))
+        .await?,
+        &["f1", "f3"],
+        "name in {core, 100%, nope}",
+    );
+    expect(
+        ids(string(StringPredicate::In(vec!["a\\b".into()]))).await?,
+        &["f7"],
+        "name in {a\\b}",
+    );
+    expect(
+        ids(string(StringPredicate::In(vec![]))).await?,
+        &[],
+        "name in {}",
+    );
+    expect(
+        ids(team_text(StringPredicate::In(vec!["team:t2".into()]))).await?,
+        &["f3"],
+        "team in {t2} skips absent rows",
+    );
+    let id_text = |pred| QueryCore::new(FILTER_TABLE.to_string()).where_string("id".into(), pred);
+    expect(
+        ids(id_text(StringPredicate::In(vec![
+            "f2".into(),
+            "f5".into(),
+            "f99".into(),
+        ])))
+        .await?,
+        &["f2", "f5"],
+        "id string in {f2, f5, f99}",
+    );
+    expect(
+        ids(id_text(StringPredicate::NotEquals("f1".into()))).await?,
+        &["f2", "f3", "f4", "f5", "f6", "f7", "f8"],
+        "id not_equals f1",
+    );
+    expect(
+        ids(
+            string(StringPredicate::NotEquals("core".into())).where_record(
+                "team".into(),
+                RecordPredicate::In(vec![RecordId::new("team", "t1")]),
+            ),
+        )
+        .await?,
+        &["f2"],
+        "name not_equals core and team t1",
+    );
 
     let owner = |pred| QueryCore::new(FILTER_TABLE.to_string()).where_null("owner".into(), pred);
     let none = ids(owner(NullPredicate::IsNone)).await?;

@@ -397,7 +397,7 @@ pub(super) async fn run(
                         name: "name".into(),
                         storage: FieldStorage::String,
                         primary_key: false,
-                        nullable: false,
+                        nullable: true,
                         unique: false,
                         indexed: false,
                         default: None,
@@ -427,7 +427,7 @@ pub(super) async fn run(
                         name: "name".into(),
                         storage: FieldStorage::String,
                         primary_key: false,
-                        nullable: true,
+                        nullable: false,
                         unique: false,
                         indexed: false,
                         default: None,
@@ -438,7 +438,7 @@ pub(super) async fn run(
             };
             match backend.sync_typed_table(&desired).await {
                 Ok(()) => {
-                    return Err("expected Validation refusing SQLite nullability change".into());
+                    return Err("expected Validation refusing SQLite NOT NULL tightening".into());
                 }
                 Err(e) => {
                     let msg = e.to_string();

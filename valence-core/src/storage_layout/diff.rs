@@ -55,7 +55,17 @@ pub struct LayoutDiff {
     pub tweaks: Vec<SafeTweak>,
 }
 
-fn engine_supports_nullability_tweaks(engine_id: &str) -> bool {
+/// Engines that can relax `NOT NULL` ([`SafeTweak::SetNullable`]). Postgres alters the
+/// column in place; SQLite rebuilds the table during sync.
+fn engine_supports_set_nullable(engine_id: &str) -> bool {
+    matches!(
+        engine_id,
+        KnownEngines::POSTGRES | KnownEngines::HYBRID_INDRA_SQL | KnownEngines::SQLITE
+    )
+}
+
+/// Engines that can add `NOT NULL` ([`SafeTweak::SetNotNull`]) to a live column.
+fn engine_supports_set_not_null(engine_id: &str) -> bool {
     matches!(
         engine_id,
         KnownEngines::POSTGRES | KnownEngines::HYBRID_INDRA_SQL
@@ -73,9 +83,11 @@ fn engine_supports_default_tweaks(engine_id: &str) -> bool {
 ///
 /// Ship policy: refuse drops / renames / type changes (orphan live fields → Validation).
 /// A live field listed in [`StorageLayout::retired`] is kept as is (no DDL) unless it is
-/// `NOT NULL` without a DEFAULT: Postgres relaxes it with [`SafeTweak::SetNullable`],
-/// SQLite refuses because new rows could not be inserted.
-/// SQLite cannot change nullability without a table rebuild → Validation.
+/// `NOT NULL` without a DEFAULT, which gets [`SafeTweak::SetNullable`] so new rows can
+/// still be inserted.
+/// A field that turns nullable gets [`SafeTweak::SetNullable`] on Postgres and SQLite
+/// (SQLite applies it by rebuilding the table). A field that turns `NOT NULL` gets
+/// [`SafeTweak::SetNotNull`] on Postgres only; SQLite refuses it → Validation.
 ///
 /// # Errors
 ///
@@ -100,11 +112,10 @@ pub fn layout_diff(
         if !desired.fields.iter().any(|d| d.name == live_f.name) {
             if desired.retired.contains(&live_f.name) {
                 if !live_f.nullable && live_f.default.is_none() {
-                    if !engine_supports_nullability_tweaks(engine_id) {
+                    if !engine_supports_set_nullable(engine_id) {
                         return Err(Error::Validation(format!(
                             "sync_typed_table refuses retired NOT NULL column {}.{} without a DEFAULT \
-                             on engine {engine_id} (new rows could not be inserted; relaxing NOT NULL \
-                             requires a table rebuild — Future)",
+                             on engine {engine_id} (new rows could not be inserted)",
                             live.table, live_f.name
                         )));
                     }
@@ -159,10 +170,15 @@ pub fn layout_diff(
         }
 
         if d.nullable != live_f.nullable {
-            if !engine_supports_nullability_tweaks(engine_id) {
+            let supported = if d.nullable {
+                engine_supports_set_nullable(engine_id)
+            } else {
+                engine_supports_set_not_null(engine_id)
+            };
+            if !supported {
                 return Err(Error::Validation(format!(
-                    "sync_typed_table refuses nullability change on {}.{} on engine {engine_id} \
-                     (SQLite requires table rebuild — Future)",
+                    "sync_typed_table refuses nullability change on {}.{} to NOT NULL on engine \
+                     {engine_id} (existing rows may hold NULL)",
                     live.table, d.name
                 )));
             }
@@ -295,9 +311,20 @@ mod tests {
     }
 
     #[test]
-    fn layout_diff_retired_not_null_sqlite_refused_sad() {
+    fn layout_diff_retired_not_null_sqlite_set_nullable_happy() {
         let (desired, live) = retired_layouts(field("b", false));
-        let err = layout_diff(&desired, &live, KnownEngines::SQLITE).unwrap_err();
+        let diff = layout_diff(&desired, &live, KnownEngines::SQLITE).unwrap();
+        assert_eq!(diff.ops, Vec::<AdditiveOp>::new());
+        assert_eq!(
+            diff.tweaks,
+            vec![SafeTweak::SetNullable { field: "b".into() }]
+        );
+    }
+
+    #[test]
+    fn layout_diff_retired_not_null_unknown_engine_refused_sad() {
+        let (desired, live) = retired_layouts(field("b", false));
+        let err = layout_diff(&desired, &live, "acme").unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("retired NOT NULL column t.b"), "{msg}");
     }
@@ -343,21 +370,40 @@ mod tests {
     }
 
     #[test]
-    fn sqlite_nullability_refused() {
+    fn sqlite_set_nullable_tweak_happy() {
         let desired = StorageLayout {
             table: "t".into(),
             fields: vec![field("id", false), field("name", true)],
             retired: Vec::new(),
         };
-        let mut live_name = field("name", false);
-        live_name.nullable = false;
         let live = StorageLayout {
             table: "t".into(),
-            fields: vec![field("id", false), live_name],
+            fields: vec![field("id", false), field("name", false)],
+            retired: Vec::new(),
+        };
+        let diff = layout_diff(&desired, &live, KnownEngines::SQLITE).unwrap();
+        assert_eq!(
+            diff.tweaks,
+            vec![SafeTweak::SetNullable {
+                field: "name".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn sqlite_set_not_null_refused_sad() {
+        let desired = StorageLayout {
+            table: "t".into(),
+            fields: vec![field("id", false), field("name", false)],
+            retired: Vec::new(),
+        };
+        let live = StorageLayout {
+            table: "t".into(),
+            fields: vec![field("id", false), field("name", true)],
             retired: Vec::new(),
         };
         let err = layout_diff(&desired, &live, KnownEngines::SQLITE).unwrap_err();
-        assert!(err.to_string().contains("nullability"));
+        assert!(err.to_string().contains("nullability"), "{err}");
     }
 
     #[test]

@@ -238,20 +238,20 @@ async fn sqlite_nullability_change_refused_on_sync() {
     let backend = Arc::new(SqliteBackend::connect_memory().await.expect("connect"));
     let live = StorageLayout {
         table: "ver_null_refuse".into(),
-        fields: vec![id_field(), string_field("name", false)],
+        fields: vec![id_field(), string_field("name", true)],
         retired: Vec::new(),
     };
     backend.ensure_typed_table(&live).await.expect("ensure");
 
     let desired = StorageLayout {
         table: "ver_null_refuse".into(),
-        fields: vec![id_field(), string_field("name", true)],
+        fields: vec![id_field(), string_field("name", false)],
         retired: Vec::new(),
     };
     let err = backend
         .sync_typed_table(&desired)
         .await
-        .expect_err("nullability change must fail on sqlite");
+        .expect_err("NOT NULL tightening must fail on sqlite");
     match err {
         Error::Validation(msg) => assert!(
             msg.contains("nullability"),

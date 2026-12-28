@@ -177,22 +177,39 @@ async fn unlisted_orphan_still_refused_sad() {
 }
 
 #[tokio::test]
-async fn retired_not_null_column_refused_sad() {
+async fn retired_not_null_column_relaxed_by_rebuild_happy() {
     let table = "retired_not_null_demo";
     let backend = Arc::new(SqliteBackend::connect_memory().await.expect("connect"));
     backend
         .ensure_typed_table(&layout_v1(table, false))
         .await
         .expect("ensure v1");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{table}\" (id, a, b) VALUES ('old', 'alpha', 'stale')"
+    )))
+    .execute(backend.pool())
+    .await
+    .expect("seed old row");
 
-    let err = sync_typed_table_sqlite(backend.pool(), &layout_v2(table, &["b"]))
+    sync_typed_table_sqlite(backend.pool(), &layout_v2(table, &["b"]))
         .await
-        .expect_err("NOT NULL retired b without DEFAULT must be refused");
-    let msg = err.to_string();
-    assert!(
-        msg.contains(&format!("retired NOT NULL column {table}.b")),
-        "{msg}"
-    );
+        .expect("sync relaxes retired NOT NULL b");
+
+    // The old value is kept, and a row that leaves b out can now be inserted.
+    let b: Option<String> = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT b FROM \"{table}\" WHERE id = 'old'"
+    )))
+    .fetch_one(backend.pool())
+    .await
+    .expect("select old b")
+    .get("b");
+    assert_eq!(b.as_deref(), Some("stale"));
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{table}\" (id, a) VALUES ('new', 'beta')"
+    )))
+    .execute(backend.pool())
+    .await
+    .expect("insert without retired b");
 }
 
 #[tokio::test]

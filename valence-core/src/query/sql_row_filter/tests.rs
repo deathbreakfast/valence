@@ -477,7 +477,7 @@ mod clause_matching {
     fn unrecognised_conjunct_excludes_every_row() {
         let is_null = "SELECT * FROM t WHERE a IS NULL AND (b = $p0 OR b = $p1)";
         assert!(run(is_null, vec![("p0", "p".into()), ("p1", "q".into())]).is_empty());
-        let not_equal = "SELECT * FROM t WHERE a != $p2 AND (b = $p0 OR b = $p1)";
+        let not_equal = "SELECT * FROM t WHERE a ~ $p2 AND (b = $p0 OR b = $p1)";
         assert!(run(
             not_equal,
             vec![("p0", "p".into()), ("p1", "q".into()), ("p2", "x".into())]
@@ -623,7 +623,7 @@ mod clause_matching {
     #[test]
     fn and_only_clause_with_unsupported_operator_excludes_every_row() {
         for unsupported in [
-            "a != $p1",
+            "a ~ $p1",
             "a <> $p1",
             "a IN ($p1, $p2)",
             "n BETWEEN $p1 AND $p2",

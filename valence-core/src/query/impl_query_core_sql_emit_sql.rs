@@ -203,22 +203,19 @@ impl QueryCore {
             }
         }
         let col = super::sql_document::sql_doc_column(field);
-        if let StringPredicate::In(values) = pred {
-            return Self::string_in_clause_sql_sql(field, values, param_counter, false);
-        }
-        let param_key = Self::next_param_key(param_counter);
-        if let StringPredicate::NotEquals(s) = pred {
-            let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
-            return (
-                format!("({col} IS NULL OR {col} != ${param_key})"),
-                params,
-            );
-        }
         let (op, value, like_escape) = match pred {
-            StringPredicate::Equals(s) => ("=", serde_json::Value::String(s.clone()), false),
-            StringPredicate::NotEquals(_) | StringPredicate::In(_) => {
-                unreachable!("handled above")
+            StringPredicate::In(values) => {
+                return Self::string_in_clause_sql_sql(field, values, param_counter, false);
             }
+            StringPredicate::NotEquals(s) => {
+                let param_key = Self::next_param_key(param_counter);
+                let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
+                return (
+                    format!("({col} IS NULL OR {col} != ${param_key})"),
+                    params,
+                );
+            }
+            StringPredicate::Equals(s) => ("=", serde_json::Value::String(s.clone()), false),
             StringPredicate::Contains(s) => (
                 "LIKE",
                 serde_json::Value::String(format!("%{}%", escape_like_pattern(s))),
@@ -243,6 +240,7 @@ impl QueryCore {
                 (">=", serde_json::Value::String(s.clone()), false)
             }
         };
+        let param_key = Self::next_param_key(param_counter);
         let params = vec![(param_key.clone(), value)];
         let sql = if like_escape {
             format!("{col} {op} ${param_key} ESCAPE '\\'")

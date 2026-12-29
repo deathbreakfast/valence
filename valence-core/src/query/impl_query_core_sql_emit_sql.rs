@@ -181,10 +181,8 @@ impl QueryCore {
                     return Self::string_equals_id_clause_sql_sql(table, s, param_counter);
                 }
                 StringPredicate::NotEquals(s) => {
-                    let (sql, params) =
-                        Self::string_equals_id_clause_sql_sql(table, s, param_counter);
-                    // The primary key is never null, so a plain negation is enough.
-                    return (format!("NOT ({sql})"), params);
+                    // The primary key is never null, so a plain `!=` is enough.
+                    return Self::id_order_clause_sql_sql("!=", s, param_counter);
                 }
                 StringPredicate::In(values) => {
                     return Self::string_in_clause_sql_sql("id", values, param_counter, true);

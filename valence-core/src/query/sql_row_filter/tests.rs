@@ -103,6 +103,49 @@ fn apply_equality_where_currency_code_hit() {
 }
 
 #[test]
+fn apply_equality_where_not_equals_keeps_absent_and_null_rows() {
+    let compiled = CompiledQuery::new(
+        "SELECT * FROM t WHERE (status IS NULL OR status != $param_0) AND kind = $param_1".into(),
+        vec![
+            ("param_0".into(), serde_json::json!("archived")),
+            ("param_1".into(), serde_json::json!("goal")),
+        ],
+    );
+    let rows = vec![
+        serde_json::json!({"id": "1", "kind": "goal", "status": "active"}),
+        serde_json::json!({"id": "2", "kind": "goal", "status": "archived"}),
+        serde_json::json!({"id": "3", "kind": "goal"}),
+        serde_json::json!({"id": "4", "kind": "goal", "status": null}),
+        serde_json::json!({"id": "5", "kind": "other", "status": "active"}),
+    ];
+    let out = apply_equality_where(rows, &compiled);
+    let ids: Vec<_> = out.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["1", "3", "4"]);
+}
+
+#[test]
+fn apply_equality_where_in_list_and_empty_list() {
+    let rows = vec![
+        serde_json::json!({"id": "1", "kind": "x"}),
+        serde_json::json!({"id": "2", "kind": "y"}),
+        serde_json::json!({"id": "3"}),
+    ];
+    let hit = CompiledQuery::new(
+        "SELECT * FROM t WHERE (kind = $param_0 OR kind = $param_1)".into(),
+        vec![
+            ("param_0".into(), serde_json::json!("x")),
+            ("param_1".into(), serde_json::json!("z")),
+        ],
+    );
+    assert_eq!(apply_equality_where(rows.clone(), &hit).len(), 1);
+    let empty = CompiledQuery::new("SELECT * FROM t WHERE 1 = 0".into(), vec![]);
+    assert_eq!(
+        apply_equality_where(rows, &empty),
+        Vec::<serde_json::Value>::new()
+    );
+}
+
+#[test]
 fn apply_equality_where_currency_code_miss() {
     let compiled = CompiledQuery::new(
         "SELECT * FROM typed_probe WHERE json_extract(price, '$.code') = $param_0".into(),
@@ -434,7 +477,7 @@ mod clause_matching {
     fn unrecognised_conjunct_excludes_every_row() {
         let is_null = "SELECT * FROM t WHERE a IS NULL AND (b = $p0 OR b = $p1)";
         assert!(run(is_null, vec![("p0", "p".into()), ("p1", "q".into())]).is_empty());
-        let not_equal = "SELECT * FROM t WHERE a != $p2 AND (b = $p0 OR b = $p1)";
+        let not_equal = "SELECT * FROM t WHERE a ~ $p2 AND (b = $p0 OR b = $p1)";
         assert!(run(
             not_equal,
             vec![("p0", "p".into()), ("p1", "q".into()), ("p2", "x".into())]
@@ -580,7 +623,7 @@ mod clause_matching {
     #[test]
     fn and_only_clause_with_unsupported_operator_excludes_every_row() {
         for unsupported in [
-            "a != $p1",
+            "a ~ $p1",
             "a <> $p1",
             "a IN ($p1, $p2)",
             "n BETWEEN $p1 AND $p2",

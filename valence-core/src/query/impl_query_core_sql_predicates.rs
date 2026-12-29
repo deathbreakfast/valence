@@ -47,6 +47,23 @@ impl QueryCore {
                 let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
                 (format!("{field} = ${param_key}"), params)
             }
+            StringPredicate::NotEquals(s) => {
+                // SurrealQL `!=` is true for a missing field.
+                let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
+                (format!("{field} != ${param_key}"), params)
+            }
+            StringPredicate::In(values) => {
+                if values.is_empty() {
+                    return ("false".to_string(), Vec::new());
+                }
+                let array = values
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect();
+                let params = vec![(param_key.clone(), serde_json::Value::Array(array))];
+                (format!("{field} IN ${param_key}"), params)
+            }
             StringPredicate::Contains(s) => {
                 let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
                 (format!("{field} CONTAINS ${param_key}"), params)
@@ -107,6 +124,23 @@ impl QueryCore {
             match pred {
                 StringPredicate::Equals(s) => {
                     return Self::string_equals_id_clause_sql(table, s, param_counter);
+                }
+                StringPredicate::NotEquals(s) => {
+                    let (sql, params) = Self::string_equals_id_clause_sql(table, s, param_counter);
+                    return (format!("NOT {sql}"), params);
+                }
+                StringPredicate::In(values) => {
+                    if values.is_empty() {
+                        return ("false".to_string(), Vec::new());
+                    }
+                    let mut terms = Vec::with_capacity(values.len());
+                    let mut params = Vec::new();
+                    for v in values {
+                        let (sql, mut p) = Self::string_equals_id_clause_sql(table, v, param_counter);
+                        terms.push(sql);
+                        params.append(&mut p);
+                    }
+                    return (format!("({})", terms.join(" OR ")), params);
                 }
                 StringPredicate::LessThan(s)
                 | StringPredicate::LessThanOrEqual(s)

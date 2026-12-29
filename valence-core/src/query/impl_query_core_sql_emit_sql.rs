@@ -180,6 +180,13 @@ impl QueryCore {
                 StringPredicate::Equals(s) => {
                     return Self::string_equals_id_clause_sql_sql(table, s, param_counter);
                 }
+                StringPredicate::NotEquals(s) => {
+                    // The primary key is never null, so a plain `!=` is enough.
+                    return Self::id_order_clause_sql_sql("!=", s, param_counter);
+                }
+                StringPredicate::In(values) => {
+                    return Self::string_in_clause_sql_sql("id", values, param_counter, true);
+                }
                 StringPredicate::LessThan(s)
                 | StringPredicate::LessThanOrEqual(s)
                 | StringPredicate::GreaterThan(s)
@@ -196,8 +203,18 @@ impl QueryCore {
             }
         }
         let col = super::sql_document::sql_doc_column(field);
-        let param_key = Self::next_param_key(param_counter);
         let (op, value, like_escape) = match pred {
+            StringPredicate::In(values) => {
+                return Self::string_in_clause_sql_sql(field, values, param_counter, false);
+            }
+            StringPredicate::NotEquals(s) => {
+                let param_key = Self::next_param_key(param_counter);
+                let params = vec![(param_key.clone(), serde_json::Value::String(s.clone()))];
+                return (
+                    format!("({col} IS NULL OR {col} != ${param_key})"),
+                    params,
+                );
+            }
             StringPredicate::Equals(s) => ("=", serde_json::Value::String(s.clone()), false),
             StringPredicate::Contains(s) => (
                 "LIKE",
@@ -223,6 +240,7 @@ impl QueryCore {
                 (">=", serde_json::Value::String(s.clone()), false)
             }
         };
+        let param_key = Self::next_param_key(param_counter);
         let params = vec![(param_key.clone(), value)];
         let sql = if like_escape {
             format!("{col} {op} ${param_key} ESCAPE '\\'")
@@ -257,6 +275,34 @@ impl QueryCore {
         let id_key = Self::next_param_key(param_counter);
         let params = vec![(id_key.clone(), serde_json::Value::String(bare))];
         (format!("id {op} ${id_key}"), params)
+    }
+
+    /// `field IN` as one flat `OR` group of `=` terms, which the document-row filter reads as
+    /// "any term matches". An empty list matches nothing. `bare_id` strips a `table:` prefix, for
+    /// the primary key.
+    fn string_in_clause_sql_sql(
+        field: &str,
+        values: &[String],
+        param_counter: &mut usize,
+        bare_id: bool,
+    ) -> (String, Vec<(String, serde_json::Value)>) {
+        if values.is_empty() {
+            return ("1 = 0".to_string(), Vec::new());
+        }
+        let col = super::sql_document::sql_doc_column(field);
+        let mut terms = Vec::with_capacity(values.len());
+        let mut params = Vec::with_capacity(values.len());
+        for v in values {
+            let key = Self::next_param_key(param_counter);
+            terms.push(format!("{col} = ${key}"));
+            let value = if bare_id {
+                v.rsplit_once(':').map_or(v.as_str(), |(_, id)| id)
+            } else {
+                v.as_str()
+            };
+            params.push((key, serde_json::Value::String(value.to_string())));
+        }
+        (format!("({})", terms.join(" OR ")), params)
     }
 
     fn record_clause_sql_sql(

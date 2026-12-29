@@ -121,8 +121,8 @@ fn term_matches(row: &serde_json::Value, term: &str, params: &Params) -> bool {
         return false;
     }
 
-    // Longer operators first so `>=` is not read as `>`; `!=` and `<>` are rejected.
-    for op in [">=", "<=", ">", "<", "="] {
+    // Longer operators first so `>=` is not read as `>`; `<>` is rejected.
+    for op in ["!=", ">=", "<=", ">", "<", "="] {
         let Some(lhs) = before.strip_suffix(op) else {
             continue;
         };
@@ -133,7 +133,10 @@ fn term_matches(row: &serde_json::Value, term: &str, params: &Params) -> bool {
         if field.is_empty() {
             return false;
         }
-        return if op == "=" {
+        return if op == "!=" {
+            // A missing field is not equal to anything; `IS NULL OR` terms decide null handling.
+            !row_field_equals(row, &field, value)
+        } else if op == "=" {
             row_field_equals(row, &field, value)
         } else {
             row_field_cmp(row, &field, value, op)

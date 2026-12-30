@@ -305,6 +305,19 @@ impl DatabaseBackend for HybridBackend {
         self.primary.get_edge_targets(from, edge_table).await
     }
 
+    async fn get_edge_targets_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        if self.policy.caches_edge(edge_table) && self.edges.is_complete(edge_table) {
+            crate::telemetry::record_cache_hit("edge");
+            return self.mirror.get_edge_targets_many(from, edge_table).await;
+        }
+        crate::telemetry::record_cache_miss("edge");
+        self.primary.get_edge_targets_many(from, edge_table).await
+    }
+
     async fn get_edge_sources(&self, to: &RecordId, edge_table: &str) -> Result<Vec<RecordId>> {
         // Indra mirror often lacks reverse lookup; durable SQL primary owns edge rows.
         self.primary.get_edge_sources(to, edge_table).await

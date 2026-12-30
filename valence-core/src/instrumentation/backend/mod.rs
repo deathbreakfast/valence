@@ -153,6 +153,14 @@ impl DatabaseBackend for InstrumentedBackend {
         self.measured_get_edge_targets(from, edge_table).await
     }
 
+    async fn get_edge_targets_many(
+        &self,
+        from: &[crate::RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<crate::RecordId>>> {
+        self.measured_get_edge_targets_many(from, edge_table).await
+    }
+
     async fn create_record(
         &self,
         table: &str,

@@ -21,6 +21,7 @@ pub async fn run_backend_contract(backend: Arc<dyn DatabaseBackend>) -> Result<(
     delete_idempotent(backend.as_ref()).await?;
     compiled_query_select(backend.as_ref()).await?;
     relate_unrelate_edges(backend.as_ref()).await?;
+    edge_targets_many(backend.as_ref()).await?;
     define_unique_index_idempotent(backend.as_ref()).await?;
     duplicate_unique_index_rejected(backend.as_ref()).await?;
     ensure_schemaless_table_lazy(backend.as_ref()).await?;
@@ -168,6 +169,77 @@ async fn relate_unrelate_edges(backend: &dyn DatabaseBackend) -> Result<()> {
     let targets = backend.get_edge_targets(&from, "contract_edge").await?;
     assert_ne!(targets, Vec::<RecordId>::new());
     backend.unrelate_edge(&from, "contract_edge", &to).await?;
+    Ok(())
+}
+
+/// `get_edge_targets_many` answers per source, in order, and agrees with the single read:
+/// a duplicate source, a source with no edges, an unknown source, a second source table
+/// and more sources than one SQL chunk.
+async fn edge_targets_many(backend: &dyn DatabaseBackend) -> Result<()> {
+    if !backend.capabilities().supports_graph_edges {
+        return Ok(());
+    }
+    const EDGE: &str = "contract_edge_many";
+    const OTHER_TABLE: &str = "valence_backend_contract_other";
+    let node = |id: &str| RecordId::new(CONTRACT_TABLE, id);
+    for id in ["m1", "m2", "t1", "t2"] {
+        let _ = backend
+            .create_record(CONTRACT_TABLE, serde_json::json!({"id": id, "name": id}))
+            .await?;
+    }
+    let _ = backend
+        .create_record(
+            OTHER_TABLE,
+            serde_json::json!({"id": "m1", "name": "other"}),
+        )
+        .await?;
+    backend.relate_edge(&node("m1"), EDGE, &node("t1")).await?;
+    backend.relate_edge(&node("m1"), EDGE, &node("t2")).await?;
+    backend
+        .relate_edge(&RecordId::new(OTHER_TABLE, "m1"), EDGE, &node("t2"))
+        .await?;
+
+    let mut from = vec![
+        node("m2"),
+        node("m1"),
+        RecordId::new(OTHER_TABLE, "m1"),
+        node("missing"),
+        node("m1"),
+    ];
+    // Push past one chunk so the SQL backends split the IN list.
+    from.extend((0..520).map(|i| node(&format!("absent{i}"))));
+    from.push(node("m1"));
+
+    let got = backend.get_edge_targets_many(&from, EDGE).await?;
+    assert_eq!(got.len(), from.len(), "one list per source");
+    for (source, targets) in from.iter().zip(&got) {
+        let mut want = backend.get_edge_targets(source, EDGE).await?;
+        let mut have = targets.clone();
+        want.sort_by_key(ToString::to_string);
+        have.sort_by_key(ToString::to_string);
+        assert_eq!(have, want, "targets of {source}");
+    }
+    assert_eq!(got[1].len(), 2, "m1 has two targets");
+    assert_eq!(
+        got[2],
+        vec![node("t2")],
+        "the other table's m1 is its own source"
+    );
+    assert!(
+        got[0].is_empty() && got[3].is_empty(),
+        "no edges, no targets"
+    );
+    assert_eq!(backend.get_edge_targets_many(&[], EDGE).await?.len(), 0);
+
+    backend
+        .unrelate_edge(&node("m1"), EDGE, &node("t1"))
+        .await?;
+    backend
+        .unrelate_edge(&node("m1"), EDGE, &node("t2"))
+        .await?;
+    backend
+        .unrelate_edge(&RecordId::new(OTHER_TABLE, "m1"), EDGE, &node("t2"))
+        .await?;
     Ok(())
 }
 

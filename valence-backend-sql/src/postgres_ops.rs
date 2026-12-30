@@ -309,6 +309,39 @@ pub async fn get_edge_targets_postgres(
         .collect())
 }
 
+/// Targets of every source in `from`, one list per source in order.
+///
+/// Reads each source table's ids in chunks of [`crate::edges::EDGE_TARGETS_CHUNK`].
+pub async fn get_edge_targets_many_postgres(
+    pool: &PgPool,
+    from: &[RecordId],
+    edge_table: &str,
+) -> Result<Vec<Vec<RecordId>>> {
+    let mut collected = crate::edges::EdgeTargetsCollector::new(from);
+    for (table, ids) in crate::edges::edge_target_chunks(from) {
+        let sql = crate::edges::get_edge_targets_many_sql(ids.len(), true);
+        // Only placeholders are interpolated; every value is bound.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(edge_table)
+            .bind(&table);
+        for id in &ids {
+            query = query.bind(id);
+        }
+        let rows = query
+            .fetch_all(pool)
+            .await
+            .map_err(|e| Error::database(e.to_string()))?;
+        for r in &rows {
+            collected.push(
+                &table,
+                r.get::<String, _>(0),
+                RecordId::new(r.get::<String, _>(1), r.get::<String, _>(2)),
+            );
+        }
+    }
+    Ok(collected.finish())
+}
+
 pub async fn get_edge_sources_postgres(
     pool: &PgPool,
     to: &RecordId,

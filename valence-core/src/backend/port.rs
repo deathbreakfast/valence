@@ -362,6 +362,26 @@ pub trait DatabaseBackend: Send + Sync + std::fmt::Debug + 'static {
     /// List target record ids reachable via outgoing edges in `edge_table`.
     async fn get_edge_targets(&self, from: &RecordId, edge_table: &str) -> Result<Vec<RecordId>>;
 
+    /// List the outgoing `edge_table` targets of every record in `from` in one call.
+    ///
+    /// Returns one list per entry of `from`, in the same order; a source with no edges gets
+    /// an empty list, and a source listed twice gets its targets twice.
+    ///
+    /// **Contract:** default calls [`Self::get_edge_targets`] once per source. Adapters
+    /// that can read many sources in one round trip (SQLite, Postgres, in-memory) override
+    /// it; wrappers should forward to their inner backend.
+    async fn get_edge_targets_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        let mut out = Vec::with_capacity(from.len());
+        for source in from {
+            out.push(self.get_edge_targets(source, edge_table).await?);
+        }
+        Ok(out)
+    }
+
     /// List source record ids with an outgoing edge to `to` in `edge_table`.
     ///
     /// **Contract:** default returns an empty list (adapters that store edges should override).

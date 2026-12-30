@@ -12,10 +12,11 @@ use valence_backend_sql::{
     apply_batch_sqlite, apply_ttl_policy_sqlite, compare_and_merge_record_sqlite,
     create_record_sqlite, define_index_sqlite, define_unique_index_sqlite, delete_record_sqlite,
     ensure_table_sqlite, ensure_typed_table_sqlite, execute_select_sqlite, get_edge_sources_sqlite,
-    get_edge_targets_sqlite, get_record_sqlite, inspect_typed_layout_sqlite, merge_record_sqlite,
-    read_schema_version_sqlite, relate_edge_sqlite, scan_edges_sqlite, scan_table_typed_sqlite,
-    sql_capabilities, sync_typed_table_sqlite, ttl_deferred, unrelate_edge_sqlite,
-    update_record_sqlite, write_schema_version_sqlite, WriteEnsureCache,
+    get_edge_targets_many_sqlite, get_edge_targets_sqlite, get_record_sqlite,
+    inspect_typed_layout_sqlite, merge_record_sqlite, read_schema_version_sqlite,
+    relate_edge_sqlite, scan_edges_sqlite, scan_table_typed_sqlite, sql_capabilities,
+    sync_typed_table_sqlite, ttl_deferred, unrelate_edge_sqlite, update_record_sqlite,
+    write_schema_version_sqlite, WriteEnsureCache,
 };
 use valence_core::backend::{DatabaseBackend, EdgeRow, WriteOp};
 use valence_core::compiled_query::CompiledQuery;
@@ -329,6 +330,14 @@ impl DatabaseBackend for SqliteBackend {
 
     async fn get_edge_targets(&self, from: &RecordId, edge_table: &str) -> Result<Vec<RecordId>> {
         get_edge_targets_sqlite(&self.pool, from, edge_table).await
+    }
+
+    async fn get_edge_targets_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        get_edge_targets_many_sqlite(&self.pool, from, edge_table).await
     }
 
     async fn get_edge_sources(&self, to: &RecordId, edge_table: &str) -> Result<Vec<RecordId>> {

@@ -663,6 +663,27 @@ impl DatabaseBackend for InMemoryBackend {
             .unwrap_or_default())
     }
 
+    async fn get_edge_targets_many(
+        &self,
+        from: &[RecordId],
+        edge_table: &str,
+    ) -> Result<Vec<Vec<RecordId>>> {
+        let edges = self.edges.read().await;
+        Ok(from
+            .iter()
+            .map(|source| {
+                edges
+                    .get(&edge_key(edge_table, source))
+                    .map(|set| {
+                        set.iter()
+                            .map(|(table, id)| RecordId::new(table.clone(), id.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
+
     async fn get_edge_sources(&self, to: &RecordId, edge_table: &str) -> Result<Vec<RecordId>> {
         let edges = self.edges.read().await;
         let prefix = format!("{edge_table}:");

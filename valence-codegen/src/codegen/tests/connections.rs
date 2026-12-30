@@ -234,6 +234,11 @@ valence_schema! {
         generated.contains("where_tags_has_results"),
         "Expected where_tags_has_results filter method"
     );
+    assert!(
+        generated.contains("tags_target_ids_for")
+            && generated.contains("get_many_to_many_target_record_ids_many"),
+        "Expected the batched tags_target_ids_for read"
+    );
 }
 
 #[test]

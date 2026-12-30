@@ -61,6 +61,90 @@ pub fn get_edge_targets(from: &RecordId, edge_table: &str) -> (String, Vec<Strin
     )
 }
 
+/// Most source ids bound into one [`get_edge_targets_many_sql`] query.
+///
+/// Stays well under SQLite's oldest bound-parameter limit (999).
+pub const EDGE_TARGETS_CHUNK: usize = 500;
+
+/// SQL for the targets of `n` sources of one table: binds the edge type, the source
+/// table, then `n` source ids. `postgres` picks `$n` placeholders instead of `?`.
+pub fn get_edge_targets_many_sql(n: usize, postgres: bool) -> String {
+    let placeholder = |i: usize| {
+        if postgres {
+            format!("${i}")
+        } else {
+            "?".to_string()
+        }
+    };
+    let ids = (3..3 + n).map(placeholder).collect::<Vec<_>>().join(", ");
+    format!(
+        "SELECT from_id, to_table, to_id FROM valence_edges \
+         WHERE edge_type = {} AND from_table = {} AND from_id IN ({ids})",
+        placeholder(1),
+        placeholder(2),
+    )
+}
+
+/// Group `from` into per-table chunks of at most [`EDGE_TARGETS_CHUNK`] distinct ids.
+///
+/// Each chunk is `(table, ids)`; feed it to [`get_edge_targets_many_sql`] and hand the
+/// rows to [`EdgeTargetsCollector::push`].
+pub fn edge_target_chunks(from: &[RecordId]) -> Vec<(String, Vec<String>)> {
+    let mut by_table: Vec<(String, Vec<String>)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for source in from {
+        if !seen.insert((source.table(), source.id())) {
+            continue;
+        }
+        match by_table
+            .iter_mut()
+            .rev()
+            .find(|(t, ids)| t == source.table() && ids.len() < EDGE_TARGETS_CHUNK)
+        {
+            Some((_, ids)) => ids.push(source.id().to_string()),
+            None => by_table.push((source.table().to_string(), vec![source.id().to_string()])),
+        }
+    }
+    by_table
+}
+
+/// Places edge rows read for many sources back in the caller's source order.
+pub struct EdgeTargetsCollector<'a> {
+    from: &'a [RecordId],
+    rows: std::collections::HashMap<(String, String), Vec<RecordId>>,
+}
+
+impl<'a> EdgeTargetsCollector<'a> {
+    /// Start collecting targets for `from`.
+    pub fn new(from: &'a [RecordId]) -> Self {
+        Self {
+            from,
+            rows: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Record one edge row of a source in `from_table`.
+    pub fn push(&mut self, from_table: &str, from_id: String, to: RecordId) {
+        self.rows
+            .entry((from_table.to_string(), from_id))
+            .or_default()
+            .push(to);
+    }
+
+    /// One target list per source, in the order `from` listed them.
+    pub fn finish(self) -> Vec<Vec<RecordId>> {
+        self.from
+            .iter()
+            .map(|s| {
+                self.rows
+                    .get(&(s.table().to_string(), s.id().to_string()))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+}
+
 /// Keyset page over `valence_edges` (SQLite `?` placeholders).
 ///
 /// Binds, in order: edge type filter (twice), cursor flag, then the five cursor columns, then limit.

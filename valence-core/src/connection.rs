@@ -56,11 +56,14 @@ pub trait IdHolder {
     fn record_id(&self) -> Option<&RecordId>;
 }
 
+/// Bare id of a record, with the backticks SurrealDB 3 wraps around ids that need
+/// escaping (a hyphenated UUID) removed.
+///
 /// # Errors
 ///
 /// Returns an error when the requested operation cannot be completed.
 pub fn extract_id_from_record(r: &RecordId) -> Result<String> {
-    Ok(r.id().to_string())
+    Ok(trim_id_quotes(r.id()).to_string())
 }
 
 /// Drop one pair of backticks wrapping the id part of a SurrealDB `table:id` string.
@@ -94,13 +97,7 @@ pub fn extract_id_from_record_display(s: &str) -> Result<String> {
 /// Returns an error when the requested operation cannot be completed.
 pub fn extract_id_from_select_value(v: &serde_json::Value) -> Result<String> {
     if let Ok(rid) = serde_json::from_value::<RecordId>(v.clone()) {
-        let id = extract_id_from_record(&rid)?;
-        // A `table:id` string is SurrealDB wire form, which may quote the id.
-        return Ok(if v.is_string() {
-            trim_id_quotes(&id).to_string()
-        } else {
-            id
-        });
+        return extract_id_from_record(&rid);
     }
     match v {
         serde_json::Value::String(s) => extract_id_from_record_display(s),
@@ -141,11 +138,25 @@ mod extract_id_tests {
     }
 
     #[test]
-    fn lone_or_empty_backticks_sad() {
-        // A parsed RecordId is taken as is: a caller-chosen id with backticks keeps them.
+    fn record_id_backticks_stripped() {
+        let uuid = "aa90d993-a8e9-4433-bdcb-db51b35ceb9d";
+        let quoted = RecordId::new("team", format!("`{uuid}`"));
+        assert_eq!(extract_id_from_record(&quoted).unwrap(), uuid);
+        let parsed = RecordId::parse(&format!("team:`{uuid}`")).unwrap();
+        assert_eq!(extract_id_from_record(&parsed).unwrap(), uuid);
         assert_eq!(
-            extract_id_from_record(&RecordId::new("team", "`x`")).unwrap(),
-            "`x`"
+            extract_id_from_record(&RecordId::new("team", uuid)).unwrap(),
+            uuid
+        );
+        let obj = json!({"table": "team", "id": format!("`{uuid}`")});
+        assert_eq!(extract_id_from_select_value(&obj).unwrap(), uuid);
+    }
+
+    #[test]
+    fn lone_or_empty_backticks_sad() {
+        assert_eq!(
+            extract_id_from_record(&RecordId::new("team", "`abc")).unwrap(),
+            "`abc"
         );
         assert_eq!(extract_id_from_record_display("t:`abc").unwrap(), "`abc");
         assert!(extract_id_from_record_display("t:``").is_err());
